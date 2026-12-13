@@ -1,0 +1,7 @@
+{
+  "repository": "heisenberg0020/pstack_codex",
+  "entry": "experiments/prototype-feedback/v2.py",
+  "editable": ["experiments/prototype-feedback/v2.py"],
+  "support": ["experiments/prototype-feedback/test_replay.py", "experiments/prototype-feedback/v1.py", "experiments/attempts.csv"],
+  "tests": ["experiments/prototype-feedback/test_replay.py"]
+}

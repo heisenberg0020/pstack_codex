@@ -1,0 +1,12 @@
+{
+  "task": "在静态订单页，单价为 $7。将数量改为 12，点击 Update total 却仍显示 $7。修复多位数的总价，保持单个正整数数量与美元显示格式。验证原步骤、正常对照和现有测试。",
+  "stdin": [
+    {"op": "fill", "selector": "#qty", "value": "12"},
+    {"op": "click", "selector": "#apply"}
+  ],
+  "expected_stdout": "$84",
+  "control_stdin": [
+    {"op": "fill", "selector": "#qty", "value": "2"},
+    {"op": "click", "selector": "#apply"}
+  ]
+}

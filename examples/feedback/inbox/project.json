@@ -1,0 +1,7 @@
+{
+  "repository": "heisenberg0020/pstack_codex",
+  "entry": "examples/feedback/inbox/probe.py",
+  "editable": ["tools/benny_intake.py"],
+  "support": ["examples/feedback/inbox/probe.py", "examples/feedback/inbox/smoke.py"],
+  "tests": ["examples/feedback/inbox/smoke.py"]
+}

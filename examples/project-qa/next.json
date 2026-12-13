@@ -1,0 +1,20 @@
+{
+  "node_modules": true,
+  "commands": [
+    ["node", "-e", "const load = require('node:module').createRequire(require.resolve('next/package.json')); const suffix = process.platform === 'linux' ? (process.report.getReport().header.glibcVersionRuntime ? '-gnu' : '-musl') : ''; load('@next/swc-' + process.platform + '-' + process.arch + suffix)"],
+    ["node", "node_modules/next/dist/bin/next", "build", "--webpack"]
+  ],
+  "server": {
+    "argv": ["node", "node_modules/next/dist/bin/next", "start", "-H", "{host}", "-p", "{port}"],
+    "ready": "/"
+  },
+  "http": [{"path": "/", "contains": "increment", "samples": 20, "p95_ms": 500}],
+  "browser": {
+    "path": "/",
+    "steps": [
+      {"op": "click", "selector": "#increment"},
+      {"op": "text", "selector": "#count", "value": "1"}
+    ],
+    "max_ms": 10000
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.py[cod]
+.DS_Store
+/.evidence/
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*

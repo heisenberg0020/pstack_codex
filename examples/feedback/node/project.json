@@ -1,0 +1,8 @@
+{
+  "repository": "heisenberg0020/pstack_codex",
+  "driver": "node",
+  "entry": "examples/feedback/node/cart.cjs",
+  "editable": ["examples/feedback/node/cart.cjs"],
+  "support": ["examples/feedback/node/smoke.cjs"],
+  "tests": ["examples/feedback/node/smoke.cjs"]
+}

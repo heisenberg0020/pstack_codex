@@ -1,0 +1,25 @@
+{
+  "task": "Sum comma separated integers, preserving single numbers.",
+  "examples": [
+    {
+      "stdin": "12,3\n",
+      "expected_stdout": "15\n"
+    },
+    {
+      "stdin": "2\n",
+      "expected_stdout": "2\n"
+    }
+  ],
+  "create": [
+    "src/parse.cjs"
+  ],
+  "files": [
+    "package.json",
+    "src/calc.cjs",
+    "src/main.cjs",
+    "tests/check.cjs"
+  ],
+  "editable": [
+    "src/calc.cjs"
+  ]
+}

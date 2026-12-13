@@ -1,0 +1,15 @@
+{
+  "repository": "heisenberg0020/pstack_codex",
+  "driver": "python",
+  "entry": "examples/feedback/performance/count.py",
+  "editable": ["examples/feedback/performance/count.py"],
+  "support": ["examples/feedback/performance/smoke.py"],
+  "tests": ["examples/feedback/performance/smoke.py"],
+  "performance": {
+    "samples": 5,
+    "min_baseline_ms": 150,
+    "max_after_ms": 120,
+    "min_speedup": 2,
+    "max_control_ratio": 2
+  }
+}

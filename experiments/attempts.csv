@@ -1,0 +1,13 @@
+job,attempt,status
+A,1,ok
+B,1,failed
+B,2,ok
+C,1,failed
+D,1,ok
+D,1,ok
+E,1,failed
+E,3,ok
+E,2,failed
+F,1,ok
+G,2,failed
+G,1,failed

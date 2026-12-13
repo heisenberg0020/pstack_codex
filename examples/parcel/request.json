@@ -1,0 +1,12 @@
+{
+  "task": "Support grouped quantities in packing.price. Factor parsing into new parse_items.py. Sum all ASCII nonnegative decimal quantities separated by + before charging four dollars per started parcel of six units. Invalid groups, whitespace, empty parts or signs mean zero for the entire input. Preserve existing valid single-quantity results.",
+  "examples": [
+    {"stdin":"5+8\n","expected_stdout":"$12\n"},
+    {"stdin":"1+1+4\n","expected_stdout":"$4\n"},
+    {"stdin":"2++9\n","expected_stdout":"$0\n"},
+    {"stdin":"0+06\n","expected_stdout":"$4\n"}
+  ],
+  "files":["main.py","packing.py","smoke.py","build.py"],
+  "editable":["packing.py"],
+  "create":["parse_items.py"]
+}

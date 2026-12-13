@@ -1,0 +1,6 @@
+{
+  "editable": ["examples/feedback/node/cart.cjs"],
+  "control": ["node", "examples/feedback/node/smoke.cjs"],
+  "regression": ["node", "examples/feedback/node/ci-reproduction.cjs"],
+  "expected_failure": "::error file=examples/feedback/node/cart.cjs,title=Poteto regression::Unit price $7. For stdin 12 plus newline, got $7, expected $84 and newline. Keep positive integer quantities including 2 printing $14."
+}

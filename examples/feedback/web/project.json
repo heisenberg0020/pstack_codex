@@ -1,0 +1,9 @@
+{
+  "repository": "heisenberg0020/pstack_codex",
+  "driver": "web",
+  "entry": "examples/feedback/web/index.html",
+  "editable": ["examples/feedback/web/cart.js"],
+  "support": ["examples/feedback/web/index.html", "examples/feedback/web/smoke.json"],
+  "observe": "#total",
+  "tests": ["examples/feedback/web/smoke.json"]
+}

@@ -1,0 +1,17 @@
+{
+  "node_modules": true,
+  "commands": [["node", "node_modules/vite/bin/vite.js", "build"]],
+  "server": {
+    "argv": ["node", "node_modules/vite/bin/vite.js", "preview", "--host", "{host}", "--port", "{port}", "--strictPort"],
+    "ready": "/"
+  },
+  "http": [{"path": "/", "contains": "root", "samples": 20, "p95_ms": 500}],
+  "browser": {
+    "path": "/",
+    "steps": [
+      {"op": "click", "selector": "#increment"},
+      {"op": "text", "selector": "#count", "value": "1"}
+    ],
+    "max_ms": 10000
+  }
+}

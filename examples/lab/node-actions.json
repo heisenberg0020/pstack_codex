@@ -1,0 +1,27 @@
+[
+  {
+    "action": "search",
+    "query": "Number("
+  },
+  {
+    "action": "read",
+    "paths": [
+      "src/calc.cjs"
+    ]
+  },
+  {
+    "action": "edit_and_test",
+    "edits": [
+      {
+        "path": "src/calc.cjs",
+        "old": "Number(raw)",
+        "new": "require('./parse.cjs')(raw)"
+      },
+      {
+        "path": "src/parse.cjs",
+        "old": "",
+        "new": "module.exports = raw => raw.split(',').map(Number).reduce((a,b) => a+b);\n"
+      }
+    ]
+  }
+]

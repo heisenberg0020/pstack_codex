@@ -1,0 +1,20 @@
+{
+  "cwd": "examples/project-qa",
+  "commands": [["{python}", "-m", "py_compile", "notes.py"]],
+  "server": {"argv": ["{python}", "notes.py"], "ready": "/notes"},
+  "http": [
+    {"method": "POST", "path": "/notes", "json": {"note": ""}, "status": 400},
+    {"method": "POST", "path": "/notes", "json": {"note": "api"}, "status": 201, "contains": "true"},
+    {"path": "/notes", "contains": "\"api\"", "samples": 20, "p95_ms": 500}
+  ],
+  "browser": {
+    "path": "/",
+    "steps": [
+      {"op": "fill", "selector": "#note", "value": "browser"},
+      {"op": "click", "selector": "#save"},
+      {"op": "text", "selector": "#result", "value": "api, browser"}
+    ],
+    "max_ms": 10000
+  },
+  "sqlite": {"query": "SELECT note FROM notes ORDER BY id", "rows": [["api"], ["browser"]]}
+}

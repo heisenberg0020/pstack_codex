@@ -1,0 +1,1 @@
+{"steps":[{"op":"fill","selector":"#qty","value":"4"},{"op":"click","selector":"#apply"}],"expected":"$28"}

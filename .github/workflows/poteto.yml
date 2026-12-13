@@ -1,0 +1,156 @@
+name: Poteto verification
+
+on:
+  push:
+    tags: ['poteto-v*']
+  workflow_dispatch:
+    inputs:
+      replay_before:
+        description: 'Optional trusted failing commit for isolated cart replay (full SHA)'
+        type: string
+        required: false
+      replay_after:
+        description: 'Direct corrective child of replay_before (full SHA)'
+        type: string
+        required: false
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      (inputs.replay_before != '' || inputs.replay_after != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify a trusted correction in a disposable checkout
+        env:
+          BEFORE: ${{ inputs.replay_before }}
+          AFTER: ${{ inputs.replay_after }}
+        run: |
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ ]]
+          config=examples/project-qa/cart-replay.json
+          if git cat-file -e "$BEFORE:examples/feedback/node/multi-check.cjs" 2>/dev/null; then
+            config=examples/project-qa/shipping-replay.json
+          fi
+          python3 -IB tools/cloud_replay.py --before "$BEFORE" --after "$AFTER" \
+            --map "$config" --out "$RUNNER_TEMP/replay"
+      - name: Restart the service, append work and verify project memory
+        run: python3 -IB tests/check_seven.py --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/service"
+      - name: Run the lead and restore its QA dependency from disk
+        run: |
+          python3 -IB tests/check_lead.py --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/team"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: correction-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/replay/report.json
+            ${{ runner.temp }}/service/summary.json
+            ${{ runner.temp }}/team/summary.json
+            ${{ runner.temp }}/team/queue/events.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
+  feedback:
+    if: github.event_name == 'issues' && vars.POTETO_FEEDBACK == 'enabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Route issue as data, without posting back
+        run: |
+          python3 -IB tools/benny.py --input "$GITHUB_EVENT_PATH" --out "$RUNNER_TEMP/feedback" --propose
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: feedback-${{ github.event.issue.number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/feedback
+          retention-days: 1
+
+  prepare:
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.event_name != 'issues' && !inputs.replay_before && !inputs.replay_after &&
+      vars.POTETO_CANDIDATES == 'enabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact: ${{ steps.label.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: label
+        run: echo "artifact=proof-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Restore a previous handoff when requested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(git show -s --format='%(trailers:key=Poteto-Resume,valueonly)' HEAD)
+          if [[ -n "$run" ]]; then
+            bash tools/resume.sh "$run" "$(git rev-parse HEAD^)" "$RUNNER_TEMP/recovery"
+          fi
+      - name: Exercise the pinned Codex adapter and PR watcher
+        run: |
+          bash tools/ci-runtime.sh "$RUNNER_TEMP/poteto-runtime"
+          export PATH="$RUNNER_TEMP/poteto-runtime/bin:$PATH"
+          vendor/pstack/skills/poteto-mode/scripts/watch-pr/watch-pr --help
+          python3 -IB tools/doctor.py
+          cd vendor/pstack/skills/poteto-mode/scripts
+          bun test watch-pr
+      - name: Capture the original behavior and the corrected result
+        run: python3 -IB tools/relay.py prepare --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/handoff"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ${{ steps.label.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff
+          if-no-files-found: error
+          retention-days: 1
+
+  review:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/incoming
+      - name: Independently replay the exact revision from a fresh archive
+        run: >-
+          python3 -IB tools/relay.py review --commit "$GITHUB_SHA"
+          --from-dir "$RUNNER_TEMP/incoming" --out "$RUNNER_TEMP/review"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: success()
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review/candidate
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: failed-review-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/review/proof
+            ${{ runner.temp }}/review/feedback
+          retention-days: 1

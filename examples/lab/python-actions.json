@@ -1,0 +1,22 @@
+[
+  {
+    "action": "search",
+    "query": "int("
+  },
+  {
+    "action": "read",
+    "paths": [
+      "calc.py"
+    ]
+  },
+  {
+    "action": "edit_and_test",
+    "edits": [
+      {
+        "path": "calc.py",
+        "old": "int(raw.split(\",\")[0])",
+        "new": "sum(map(int, raw.split(',')))"
+      }
+    ]
+  }
+]

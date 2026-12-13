@@ -1,0 +1,21 @@
+{
+  "task": "Sum comma separated integers, preserving single numbers.",
+  "examples": [
+    {
+      "stdin": "12,3\n",
+      "expected_stdout": "15\n"
+    },
+    {
+      "stdin": "2\n",
+      "expected_stdout": "2\n"
+    }
+  ],
+  "files": [
+    "calc.py",
+    "main.py",
+    "tests/test_single.py"
+  ],
+  "editable": [
+    "calc.py"
+  ]
+}

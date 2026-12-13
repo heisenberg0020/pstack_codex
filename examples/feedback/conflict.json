@@ -1,0 +1,7 @@
+{
+  "source": "local://prototype-feedback/attempt-E3",
+  "case": "attempt-conflict",
+  "version": "v1",
+  "observed": "batch_aborts",
+  "expected": "keep_other_jobs"
+}

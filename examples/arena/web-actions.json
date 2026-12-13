@@ -1,0 +1,11 @@
+[
+  {"action": "search", "query": "qty.value"},
+  {"action": "read_lines", "path": "examples/feedback/web/cart.js", "start": 1, "end": 5},
+  {"action": "probe_web", "steps": [
+    {"op": "fill", "selector": "#qty", "value": "35"},
+    {"op": "click", "selector": "#apply"}
+  ]},
+  {"action": "edit_and_test", "edits": [
+    {"path": "examples/feedback/web/cart.js", "old": "qty.value[0]", "new": "qty.value"}
+  ]}
+]
