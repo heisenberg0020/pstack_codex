@@ -1,16 +1,41 @@
 # pstack_codex
 
-让 Codex 复现一个问题、写出修复，再用同一份输入证明它修好了。你可以在提交 PR 前拿到补丁、失败样例和一份能在新目录里重跑的验证记录。
+<p align="center">
+  <a href="https://github.com/cursor/plugins/blob/main/pstack/docs/guide/02-poteto-mode.md">
+    <img src="vendor/pstack/docs/guide/images/router.jpg" width="600" alt="在 /poteto-mode 站牌下，调度员把机器人派往故障修复、功能开发和问题调查三条轨道。" />
+  </a>
+</p>
 
-[快速开始](#快速开始) · [接入自己的项目](#接入自己的项目) · [工具索引](#工具索引) · [贡献指南](CONTRIBUTING.md) · [MIT](LICENSE)
+<p align="center">
+  <strong>在 OpenAI Codex 里使用 poteto 的 pstack 工程工作流。</strong><br />
+  <sub>保留出错的输入和补丁，让下一位接手的人也能复测。</sub>
+</p>
 
-这是一个独立维护的社区项目。它把 Lauren Tan（[@poteto](https://github.com/poteto)）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack) 工程方法带到 Codex，在随仓的 [Codex 适配版 0.15.51](vendor/pstack/) 上增加了故障复现、独立复核、浏览器验收和 PR 跟进工具。
+<p align="center">
+  <a href="README.md">中文</a> · <a href="README_EN.md">English</a><br />
+  <a href="vendor/pstack/"><img src="https://img.shields.io/badge/pstack-0.15.51-146c72.svg" alt="pstack 0.15.51" /></a>
+  <a href="docs/delivery.md"><img src="https://img.shields.io/badge/Python-3.12%2B-326a94.svg" alt="Python 3.12+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-397657.svg" alt="MIT" /></a>
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#工具索引">选择路径</a> ·
+  <a href="#接入自己的项目">接入 Codex</a> ·
+  <a href="#一次真实的桌面应用贡献">真实案例</a> ·
+  <a href="#使用边界">验证范围</a> ·
+  <a href="#深入了解">深入了解</a>
+</p>
+
+> **第一次用？** 想先看看复测结果，可以直接跑下面的离线示例。想让 Codex 动手修一个 bug，可以跳到[购物车示例](#接入自己的项目)。
+
+这是一个独立维护的社区项目，基于 Lauren Tan（[@poteto](https://github.com/poteto)）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack) 和随仓的 [Codex 适配版 0.15.51](vendor/pstack/)。你可以把需求交给 Codex 拆分和派工，也可以让它调查报障、比较两份实现，或跟进一次 PR 的测试失败和评审意见。
 
 ## 快速开始
 
-先试一个会让整批导出中断的小问题。任务 E 第 3 次执行被上报了两次，一条成功，一条失败。旧版遇到冲突就退出，新版保留其余六项，只把 E 标成 `needs_review`。
+一份 CSV 记录了七个任务的运行结果。任务 E 的第 3 次尝试有两条记录，一条成功，一条失败。旧版程序遇到冲突就中断整批导出。新版会保留其余六项，把 E 标成 `needs_review`。
 
-在 macOS 或 Linux 上准备 Git 和 Python 3.12 或更高版本。如果你的 Python 3.12+ 命令是 `python3`，请相应替换下文的 `python3.12`。克隆后这组命令可离线运行，无需 Codex 账号、API 密钥或第三方 Python 包。
+准备好 macOS 或 Linux、Git 和 Python 3.12 或更高版本。克隆完成后可离线运行，无需 Codex 账号、API 密钥或第三方 Python 包。如果你的解释器叫 `python3`，请把命令中的 `python3.12` 换成它。
 
 ```sh
 git clone https://github.com/heisenberg0020/pstack_codex.git
@@ -22,7 +47,7 @@ python3.12 -IB tools/verify.py --out "$work/proof"
 cat "$work/proof/v2-conflict.stdout"
 ```
 
-两次检查都应显示 `PASS`。打开结果，留意第 5 条任务。
+两项检查都应输出 `PASS`。最后一条命令显示新版导出的全部七行结果。
 
 ```csv
 job,attempt,status
@@ -35,52 +60,62 @@ F,1,ok
 G,2,failed
 ```
 
-把下面两行接着粘贴到同一个终端。第二次运行只读取刚生成的证据包。两份报告一致时，`cmp` 不输出内容，退出码为 0。
+在同一终端、用同一版本的 Python 从证据包再跑一次。两份报告一致时，`cmp` 不输出内容，退出码为 0。
 
 ```sh
 python3.12 -IB "$work/proof/tools/verify.py" --out "$work/replay"
 cmp "$work/proof/report.json" "$work/replay/report.json"
 ```
 
-这段演示复测了[两份已有实现](experiments/prototype-feedback/)，包括打乱行序、重复上报和后续重试。想让 Codex 自己调查一个新问题，可以继续往下试。
-
-## 接入自己的项目
-
-在 Codex 中打开本仓库。项目入口 [AGENTS.md](AGENTS.md) 指向随仓技能和操作说明。先试着把这段话发给 Codex。
-
-> 用 Benny 查一下 `examples/feedback/node` 里的购物车。一件 7 元，买 12 件只算了 7 元。请先复现，再修复。买 4 件仍然应该是 28 元。把补丁和复测结果留在本地，不要推送。
-
-这个例子需要 Node.js 和可用的进程隔离环境。仓库里的购物车特意保留了错误，便于反复验证。详见 [Benny 的项目映射与复测](docs/benny.md)。
-
-在其他仓库工作时，按[配置说明](codex-setup.md)选择插件，或让 Codex 读取本仓的 [Codex 适配说明](vendor/pstack/docs/harness/codex.md) 和 [poteto-mode](vendor/pstack/skills/poteto-mode/SKILL.md)。把目标项目的检出、允许编辑的文件和真实测试入口交给它。[工程环境示例](docs/lab.md)展示了怎样在临时副本里完成这一步。
+想看旧版为什么退出，打开 `$work/proof/v1-conflict.stderr`。输入、两版源码和每次运行的输出都保存在 `$work/proof`。详见[原始反馈和两版实现](experiments/prototype-feedback/)。
 
 ## 工具索引
 
-| 我想做什么 | 从这里开始 | 会得到什么 |
-| --- | --- | --- |
-| 把需求拆给多个执行者 | [工程派工](docs/lead.md) · [功能开发](docs/feature.md) | 有依赖顺序、能接续的任务和待审补丁 |
-| 排查用户报障 | [Benny](docs/benny.md) · [截图与回访](docs/feedback.md) | 修改前后的同一组复现输入、对照结果与独立复核 |
-| 比较两种实现 | [Arena](docs/arena.md) | 独立候选、匿名评审和本地复测结果 |
-| 验收网页和服务 | [项目 QA](docs/project-qa.md) · [Sandcastle](docs/sandcastle.md) | 浏览器操作、录屏、健康检查和本地回滚演练 |
-| 跟进 CI 和评审 | [多轮 PR 跟进](docs/pr-campaign.md) | 绑定提交的失败证据、返工记录与复测 |
-| 复查老问题 | [维护与工程记忆](docs/maintenance.md) · [常在线服务](docs/lead-service.md) | 重复故障线索、回归结果和跨任务复测建议 |
+[上游的英文指南](vendor/pstack/docs/guide/README.md)介绍了 pstack 的基础用法。下表按任务列出 Codex 版的操作入口。
 
-不同工具有各自的运行条件。完整环境检查还需要 Node.js 和 Bun。网页验收需要 Playwright、Chromium 和录屏组件。部分隔离测试依赖 macOS 的 `sandbox-exec` 或 Linux 的 Bubblewrap。见[环境检查与交付](docs/delivery.md)。
+| 我想做什么 | 从这里开始 | 能看到什么 |
+| --- | --- | --- |
+| 把需求拆给多个执行者 | [工程派工](docs/lead.md) · [功能开发](docs/feature.md) | 任务依赖、接续记录和待审补丁 |
+| 调查用户报障 | [Benny](docs/benny.md) · [截图与回访](docs/feedback.md) | 修复前后的输出、对照用例和独立复核意见 |
+| 比较两种实现 | [Arena](docs/arena.md) | 独立候选、匿名评审和本地复测结果 |
+| 验收网页和服务 | [项目 QA](docs/project-qa.md) · [Sandcastle](docs/sandcastle.md) | 浏览器录屏、健康检查和本地回滚演练 |
+| 跟进同仓 PR | [多轮 PR 跟进](docs/pr-campaign.md) | 对应到具体提交的 CI 失败、评审意见和返工记录 |
+| 复查老问题 | [持续维护与工程记忆](docs/maintenance.md) · [常在线服务](docs/lead-service.md) | 相似报障线索和历史用例的复测结果 |
+
+## 接入自己的项目
+
+### 先让 Codex 修一次购物车
+
+在 Codex 中打开本仓库。[AGENTS.md](AGENTS.md) 指向随仓技能和操作说明。这个例子特意保留了一个计算错误，需要 Node.js 和可用的进程隔离环境。把这段话发给 Codex。
+
+> 用 Benny 调查购物车，指定 `--map examples/feedback/node/project.json`。商品单价 `$7`，输入 `12` 时总价只显示 `$7`，应该是 `$84`。先复现，再修复。输入 `4` 时仍应得到 `$28`。请让另一位执行者复核，再从原始提交重放。只在本地留下补丁和测试结果，不要推送。
+
+复核通过后，查看案例目录里的 `candidate.patch`、`before.json`、`after.json` 和 `review.json`。原仓库的代码保持不变。[Benny 操作说明](docs/benny.md)解释了无法复现、已有修复或有人认领时会怎样处理。
+
+### 换成你的仓库
+
+1. 按[配置说明](codex-setup.md)选择插件，或让 Codex 读取本仓的 [Codex 适配说明](vendor/pstack/docs/harness/codex.md) 和 [poteto-mode](vendor/pstack/skills/poteto-mode/SKILL.md)。
+2. 指定目标仓库和提交，列出允许修改的文件、启动命令和测试入口。可参考[工程环境示例](docs/lab.md)和 [Benny 项目映射](docs/benny.md#换一个项目)。
+3. 给出一个出错的输入，再给一个原本就正确、修完也应保持不变的输入。让 Codex 在临时副本里运行两组用例。
 
 ## 一次真实的桌面应用贡献
 
-在 [Yorushika Player 的影像选择 PR](https://github.com/Asuka-deer715/yorushika-player/pull/19) 中，旧版把另一位歌手的同名视频也列了进来。用相同的四段合成视频在 macOS 上操作 Electron，新版只列出对应歌手的三个版本。切换两场 Live、收藏、关闭预览后，原来的播放进度和队列都保留了。
+[Yorushika Player #19](https://github.com/Asuka-deer715/yorushika-player/pull/19) 处理了一个同名歌曲问题。旧版把另一位歌手的视频也列了进来。在 macOS 上用相同的四段合成视频操作 Electron，新版只列出目标歌手的三个版本。切换两场 Live、收藏、关闭预览后，原来的播放进度和队列都保留了。
 
-这次使用了项目专用的桌面测试脚本。该提交的 295 项本地测试通过，未覆盖 Windows、Linux 和真实平台账号。写 PR 前还参考了[维护者对旧用户体验的反馈](https://github.com/Asuka-deer715/yorushika-player/pull/11#issuecomment-7648693249)，把“只有一个视频时还要不要多点一次”留给作者判断。[社区交流约定](docs/delivery.md#了解目标社区的交流习惯)
+这次用了项目专用的桌面脚本。该提交的 295 项本地测试通过，未覆盖 Windows、Linux 和真实平台账号。参考[维护者对已有用户体验的反馈](https://github.com/Asuka-deer715/yorushika-player/pull/11#issuecomment-7648693249)，我们在 PR 里请作者做个取舍。只找到一个视频时，是直接播放，还是多点一次，让用户有机会先收藏？
 
 ## 使用边界
 
-- 先检查项目和命令再执行。用专用副本运行陌生代码，证据目录放在代码仓库外，避免把日志、截图和私有数据提交到 Git。
-- Arena 可以接入 DeepSeek。启用前确认可外发的文件和调用预算，密钥只放在本机。[模型配置与费用边界](docs/arena.md)
-- 发布评论、推送分支、合并和发版分别需要授权。要在本机关机后继续工作，需要另一个在线执行环境。[云端交接记录](experiments/offline-handoff.md)
+- **离线示例**中的两次 `PASS` 分别表示随仓 pstack 源码与固定版本一致，以及六个 CSV 用例符合预期。示例运行两份已有实现，不调用模型，也不测试浏览器。
+- **完整环境检查**还需要支持 Zstd 的 Node.js、Bun 和 `watch-pr` 依赖。网页验收需要 Playwright、Chromium 和录屏组件。部分隔离测试依赖 macOS 的 `sandbox-exec` 或 Linux 的 Bubblewrap。见[环境检查与交付](docs/delivery.md)。
+- **数据与费用**由你控制。先审查陌生项目和命令，把私有日志、密钥和截图留在仓库外。[Arena](docs/arena.md) 默认用 DeepSeek 担任候选 B 和裁判。调用前先确认可外发的内容和预算。
+- **外部操作**需要分别授权，包括公开评论、推送、合并和发版。关机后继续工作需要另一台在线主机或云环境。[交接实验](experiments/offline-handoff.md)记录了已验证的范围。
+
+## 深入了解
+
+- [pstack 的工程实践](workflow.md) · [早期访谈](history-and-decisions.md) · [方法对照](author-experiments.md)
+- [用两个临时提交重放购物车修复](docs/cloud-replay.md) · [参与社区讨论](docs/delivery.md#了解目标社区的交流习惯) · [贡献指南](CONTRIBUTING.md)
 
 ## 来源与许可
 
-[工作方式与原始出处](workflow.md)记录了公开的工程实践。[早期访谈](history-and-decisions.md)和[方法对照](author-experiments.md)解释了这些做法的来历。
-
-本仓原创代码和文档采用 [MIT](LICENSE)。`vendor/pstack` 来自 [alainkaiser/plugins 的固定提交](https://github.com/alainkaiser/plugins/tree/c337366373ce1744070e307b72701c87dfe8317b/harness/pstack/codex)，保留 [Lauren Tan 的 MIT 许可证](vendor/pstack/LICENSE)。
+本仓原创代码和文档采用 [MIT](LICENSE)。`vendor/pstack` 来自 [alainkaiser/plugins 的固定提交](https://github.com/alainkaiser/plugins/tree/c337366373ce1744070e307b72701c87dfe8317b/harness/pstack/codex)，保留 [Lauren Tan 的 MIT 许可证](vendor/pstack/LICENSE)。页首插画取自 [pstack 官方指南](https://github.com/cursor/plugins/blob/main/pstack/docs/guide/02-poteto-mode.md)。
