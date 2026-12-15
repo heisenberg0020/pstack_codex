@@ -1,0 +1,21 @@
+name: Repository contracts
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3.12 -IB tools/doctor.py --source-only
+      - run: python3.12 -IB tools/context_lint.py
+      - run: |
+          for suite in '*contracts' 'doctor' 'acceptance*' 'product*' 'lead_ci' 'lead_pr' 'lead_fork*'; do
+            python3.12 -IB -m unittest discover -s tests -p "test_${suite}.py"
+          done

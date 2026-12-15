@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor/pstack"
 TREE = "dfb3ecd368c3a4cd2ec63e13f78d04cbb7d79473"
+RUNTIME_TREE = "45fa6f618474a3a3ae5be8eff0829c4ea260a6e0"
 CODEX = PACKAGE / "docs/harness/codex"
 
 
@@ -127,12 +128,12 @@ def main():
     if opts.source_only and opts.helper:
         parser.error("--source-only cannot run a helper")
     actual = source_tree(PACKAGE).hex()
-    if actual != TREE:
-        raise ValueError(f"pstack source mismatch: expected {TREE}, found {actual}")
+    if actual != RUNTIME_TREE:
+        raise ValueError(f"pstack runtime mismatch: expected {RUNTIME_TREE}, found {actual}")
     if opts.helper:
         node, _ = find_node()
         os.execv(node, [node, str(CODEX / f"{opts.helper}.mjs"), *opts.args])
-    print(f"PASS pstack {actual}")
+    print(f"PASS pstack runtime {actual}")
     if not opts.source_only:
         node, version = find_node()
         print(f"PASS readRollout {version} ({node})")

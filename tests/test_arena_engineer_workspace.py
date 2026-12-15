@@ -67,7 +67,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_large_checkout_only_exposes_bounded_matches_and_selected_lines(self):
         large = "vendor/pstack/skills/statechart/scripts/test/corpus/PickWorker/sany.out"
         extra = sorted(p.relative_to(ROOT).as_posix() for p in
-                       (ROOT / "vendor/pstack/skills").glob("*/SKILL.md"))[:45]
+                       (ROOT / "tools").glob("*.py"))[:45]
         mapped = NODE_MAP["support"] + [large] + extra
         self.map.write_text(json.dumps({**NODE_MAP, "support": mapped}))
         self.respond({"action": "search", "query": "Number(quantity[0])"},
@@ -105,9 +105,9 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_build_must_be_a_separate_mapped_script(self):
         for build in (["sh", "-c", "echo wrong"], [ENTRY], [NODE_MAP["tests"][0]],
-                      ["unmapped.py"], ["tools/doctor.py", "--help"], ["docs/benny.md"]):
+                      ["unmapped.py"], ["tools/doctor.py", "--help"], ["README.md"]):
             self.map.write_text(json.dumps({**NODE_MAP, "support": [
-                *NODE_MAP["support"], "tools/doctor.py", "docs/benny.md"], "build": build}))
+                *NODE_MAP["support"], "tools/doctor.py", "README.md"], "build": build}))
             self.assertEqual(self.invoke("--live")["status"], "blocked", build)
         self.assertFalse(self.out.exists())
         self.api.assert_not_called()
