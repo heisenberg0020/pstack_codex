@@ -67,11 +67,13 @@ def similar(args, data, folder):
         short = ranked[:8]
         schema = record(matches={"type": "array", "items": record(
             candidate=choice(*map(str, range(len(short)))), reason=TEXT)})
-        task = """Select possible reports of the SAME symptom, ordered by relevance. Match
-conditions and observations, not generic words. Candidate numbers start at zero. Return each at
-most once. Omit unrelated candidates. This is advice, never permission to merge or skip a case."""
+        task = """Select possible reports of the SAME symptom, ordered by relevance.
+Compare conditions and observations, not generic words. Indices start at zero."""
         answer = media.ask(folder, task, schema, dict(query=text[:4000], candidates=[s for _, s in short]))
-        return [dict(short[int(m["candidate"])][0], reason=m["reason"]) for m in answer["matches"]]
+        matches = answer["matches"]
+        if len({m["candidate"] for m in matches}) != len(matches):
+            raise ValueError("Duplicate semantic match")
+        return [dict(short[int(m["candidate"])][0], reason=m["reason"]) for m in matches]
     return [item for item, _ in ranked[:5]]
 
 

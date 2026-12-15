@@ -281,6 +281,17 @@ def content_checks(spec, flag):
             flag("repetition", motif, "多幅画面共用构图，请比较样图或缩小批次。" + "、".join(names[:4]))
 
 
+def applicable_notes(repo, memory, goals):
+    confirmed, drafts = notes(repo, memory)
+    selected = {goal["id"] for goal in goals}
+    return [item for item in confirmed if "applies_to" not in item
+            or selected.intersection(item["applies_to"])], drafts
+
+
+def decisions(lessons):
+    return [item for item in lessons if item["kind"] in ("maintainer", "user")]
+
+
 def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dict:
     fields(spec, "goals", "scope content batch")
     goals = spec["goals"]
@@ -289,9 +300,7 @@ def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dic
     check_disclosure(spec)
     repo = repo.resolve(strict=True)
     evidence, neighbors = inventory(repo, base, goals)
-    lessons, drafts = notes(repo, memory)
-    selected = {g["id"] for g in goals}
-    lessons = [d for d in lessons if "applies_to" not in d or selected.intersection(d["applies_to"])]
+    lessons, drafts = applicable_notes(repo, memory, goals)
     requirements, findings, related = [], [], []
     lines = [f"基线 {base[:12]}，静态线索仍需实机核对。"]
 
@@ -319,9 +328,10 @@ def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dic
                     related.append(hit)
                     if hit["name"] not in {e["term"] for e in hits}:
                         lines.append(f"一并核对 · {hit['name']} · {path}:{hit['line']}")
-    for decision in lessons:
+    for decision in decisions(lessons):
         requirements.extend(decision.get("requirements", []))
-        lines.append(f"{decision['key']} · {decision['source']} · {decision['summary']}")
+    for item in lessons:
+        lines.append(f"{item['key']} · {item['source']} · {item['summary']}")
     content_checks(spec, flag)
     required = sorted(set(requirements))
     lines.append("待验收 " + "、".join(required))

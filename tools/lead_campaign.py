@@ -14,7 +14,7 @@ import benny_case as case
 import lead_ci
 import lead_feedback
 import lead_fix as fix
-from lead_pr import _bind, _log, _repair, _save
+from lead_pr import _bind, _log, _repair, _save, private_output
 
 GREEN = {"passed", "draft_green"}
 
@@ -219,6 +219,7 @@ def tick(args, binding):
 
     selected = request or fix.annotation(target, binding["project"]["editable"])
     folder.mkdir(mode=0o700, exist_ok=True)
+    _bind(folder / "review-target.json", fix.review_target(pr))
     _bind(folder / "selection.json", dict(head=head, **selected))
     if not request:
         _bind(folder / "annotation.json", selected)
@@ -281,7 +282,7 @@ def tick(args, binding):
 
 def run(args):
     binding = config(args)
-    args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_output(args.out)
     fd = os.open(args.out / "campaign.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

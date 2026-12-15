@@ -182,7 +182,8 @@ def inputs(repo, base, head, config, fixture, memory, fork):
     plan = json.loads(raw, object_pairs_hook=qa.unique_fields)
     validate(plan)
     b, h = revision(repo, base), revision(repo, head)
-    notes = product_review.notes(repo, memory)
+    lessons, _ = product_review.applicable_notes(repo, memory, plan["product"]["goals"])
+    notes = product_review.decisions(lessons)
     source = dict(repo=str(repo), base=b, head=h, tree=tree_id(repo, h),
                   config=sha256(raw).hexdigest(), notes=digest(notes),
                   environment=environment_id(repo, plan, fixture))

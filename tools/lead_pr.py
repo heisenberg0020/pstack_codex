@@ -53,8 +53,14 @@ def _log(path, phase, **fields):
         os.fsync(file.fileno())
 
 
+def private_output(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_mode & 0o077:
+        raise ValueError("Use a private PR evidence directory (0700)")
+
+
 def _read_report(path):
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise MonitorError("Expected a local failure report file")
     with path.open("rb") as file:
         raw = file.read(65537)
@@ -135,7 +141,7 @@ def run(args):
     if args.out.is_symlink():
         raise MonitorError("Expected a local monitor directory")
     out = args.out.resolve()
-    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_output(out)
     descriptor = os.open(out / "monitor.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w") as lock:
         try:

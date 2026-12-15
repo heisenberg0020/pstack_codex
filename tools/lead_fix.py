@@ -16,7 +16,7 @@ from benny_intake import coordinates
 from benny_project import git
 from lead_ci import inspect_pr, SHA
 import lead_feedback
-from lead_pr import _bind, _save, parse, run
+from lead_pr import _bind, _read_report, _save, parse, private_output, run
 
 
 def pull(target):
@@ -29,6 +29,11 @@ def pull(target):
     return data
 
 
+def review_target(pr):
+    base = pr["base"]
+    return {"ref": base["ref"], "sha": base.get("sha"), "draft": pr["draft"]}
+
+
 def annotation(target, editable):
     base = "repos/" + target["repository"]
     head = target["head"]
@@ -37,13 +42,12 @@ def annotation(target, editable):
         raise ValueError("Incomplete check set")
     selected = [check for check in checks["check_runs"]
                 if check["head_sha"] == head and check["name"] == target["check"]
-                and check["app"]["slug"] == "github-actions" and check["conclusion"] == "failure"]
-    if len(selected) != 1 or type(selected[0]["id"]) is not int or selected[0]["id"] <= 0:
+                and check["app"]["slug"] == "github-actions"]
+    if (len(selected) != 1 or type(selected[0]["id"]) is not int or selected[0]["id"] <= 0
+            or selected[0]["conclusion"] != "failure"):
         raise ValueError("No unique failing Actions check")
-    if target.get("ci_diagnostics") and (selected[0]["status"] != "completed"
-            or sum(c["name"] == target["check"] and c["head_sha"] == head
-                   and c["app"]["slug"] == "github-actions" for c in checks["check_runs"]) != 1):
-        raise ValueError("Ambiguous GitHub Actions check")
+    if (target.get("ci_diagnostics") or "status" in selected[0]) and selected[0].get("status") != "completed":
+        raise ValueError("Incomplete GitHub Actions check")
     number = selected[0]["id"]
     annotations = github("GET", f"{base}/check-runs/{number}/annotations?per_page=100")
     if len(annotations) != selected[0]["output"]["annotations_count"]:
@@ -76,6 +80,8 @@ def build_commit(repo, head, patch):
 
 
 def push_once(args, target, folder, *, campaign_gate=None):
+    if args.push is not True or args.codex is not True:
+        raise ValueError("Explicit repair and push authority required")
     repo, branch, head = args.repo, target["branch"], target["head"]
     name = target["repository"]
     packet, vote = case.read(folder / "case.json"), case.read(folder / "result.json")
@@ -99,13 +105,14 @@ def push_once(args, target, folder, *, campaign_gate=None):
         current = annotation(target, packet["project"]["editable"])
         if current != case.read(args.out / "annotation.json") or current["report"] != packet["report"]["text"]:
             raise ValueError("Failing check changed during repair")
-    elif (args.report.read_text(encoding="utf-8") != (args.out / "failure.txt").read_text(encoding="utf-8")
-          or args.report.read_text(encoding="utf-8") != packet["report"]["text"]):
+    elif not (_read_report(args.report) == _read_report(args.out / "failure.txt") == packet["report"]["text"]):
         raise ValueError("Local report changed during repair")
     state = inspect_pr(name, target["pr"], head, inspect_draft=args.inspect_draft)
     pr = pull(target)
     eligible = state["state"] == "failed" if campaign_gate is None else campaign_gate(state, pr)
-    if (not eligible or pr["state"] != "open" or pr["head"]["sha"] != head
+    if (not eligible or state["head"] != head or state.get("action_required") or state.get("pending_checks")
+            or pr["state"] != "open" or pr["head"]["sha"] != head
+            or review_target(pr) != case.read(args.out / "review-target.json")
             or pr["draft"] and not args.inspect_draft):
         raise ValueError("Live PR changed")
     if (args.out / "intent.json").exists() or (args.out / "intent.json").is_symlink():
@@ -139,19 +146,22 @@ def follow(args, target):
     if intent.exists() or state["state"] != "failed" or not args.codex:
         return {"status": state["state"], "remote": state, "head": observed,
                 "pushed": intent.exists()}
+    if state.get("action_required") or state.get("pending_checks"):
+        return {"status": "pending", "remote": state, "head": observed, "pushed": False}
+    _bind(out / "review-target.json", review_target(pr))
     if git(args.repo, "rev-parse", "HEAD").strip() != original:
         raise ValueError("Checkout is not at the failing head")
     report = out / "failure.txt"
     if args.report:
-        body = args.report.read_text(encoding="utf-8")
+        body = _read_report(args.report)
     else:
         found = annotation(target, case.read(args.map)["editable"])
         _bind(out / "annotation.json", found)
         body = found["report"]
     if not report.exists():
-        with report.open("x", encoding="utf-8") as f:
+        with report.open("x", encoding="utf-8", newline="") as f:
             f.write(body)
-    if report.is_symlink() or report.read_text(encoding="utf-8") != body:
+    if _read_report(report) != body:
         raise ValueError("Report changed")
     flags = ["--repository", target["repository"], "--pr", str(target["pr"]), "--head", original,
              "--out", str(out / "monitor"), "--failure-report", str(report), "--map", str(args.map),
@@ -180,7 +190,7 @@ def execute(args):
         raise ValueError("Invalid PR output directory")
     target = dict(repository=args.repository, pr=args.pr, branch=args.branch, head=args.head,
                   check=args.check, draft=args.inspect_draft)
-    args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_output(args.out)
     fd = os.open(args.out / "follow.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
