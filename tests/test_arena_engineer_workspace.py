@@ -1,7 +1,8 @@
 """Exercise the extended engineering CLI at its provider and evidence boundaries."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import subprocess
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -65,9 +66,21 @@ class WorkspaceTests(unittest.TestCase):
         return json.loads(self.api.call_args_list[index].args[2])
 
     def test_large_checkout_only_exposes_bounded_matches_and_selected_lines(self):
-        large = "vendor/pstack/skills/statechart/scripts/test/corpus/PickWorker/sany.out"
-        extra = sorted(p.relative_to(ROOT).as_posix() for p in
-                       (ROOT / "tools").glob("*.py"))[:45]
+        repo = self.temp / "checkout"
+        repo.mkdir()
+        large = "manual.txt"
+        extra = [f"module{i}.py" for i in range(45)]
+        for name in NODE_MAP["editable"] + NODE_MAP["support"]:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_bytes((ROOT / name).read_bytes())
+        for name in extra:
+            (repo / name).write_text("x = 1")
+        (repo / large).write_text("x" * (engineer.MAX_READ + 1))
+        for args in (["init", "-q", "--template="], ["add", "."],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]):
+            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True)
+        self.enterContext(chdir(repo))
         mapped = NODE_MAP["support"] + [large] + extra
         self.map.write_text(json.dumps({**NODE_MAP, "support": mapped}))
         self.respond({"action": "search", "query": "Number(quantity[0])"},

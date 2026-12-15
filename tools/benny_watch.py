@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benny_case as case
 from benny_intake import coordinates, inbox_source
-from benny_reason import validate
+from benny_reason import MAX_ANSWER_BYTES, read_answer
 
 
 def issues(repository, versions=None):
@@ -41,7 +41,7 @@ def sources(args, repository):
         yield from issues(repository) if versions is None else issues(repository, versions)
 
 
-def worker(request, response, *, images=()):
+def worker(request, response, *, images=(), max_bytes=MAX_ANSWER_BYTES):
     packet = case.read(request)
     with TemporaryDirectory(prefix="benny-worker-") as tmp:
         schema, answer = Path(tmp) / "schema.json", Path(tmp) / "answer.json"
@@ -54,10 +54,9 @@ def worker(request, response, *, images=()):
                    "--output-last-message", str(answer), "-"]
         subprocess.run(command, cwd=tmp, input=json.dumps(packet, ensure_ascii=False),
                        text=True, capture_output=True, timeout=180, check=True)
-        data = case.read(answer)
-        validate(data, packet["schema"])
-        with response.open("x") as f:
-            json.dump(data, f, ensure_ascii=False)
+        data = read_answer(answer, packet, max_bytes=max_bytes)
+        with response.open("x", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
 
 REWORK = {"fix_failed", "regression"}

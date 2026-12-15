@@ -1,7 +1,7 @@
 """Run a bounded, resumable queue of trusted engineering assignments."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-import fcntl
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -20,7 +20,8 @@ import engineering_memory as memory
 import lead_fix
 import sandcastle
 from lead_ci import SHA, InspectionError
-from lead_pr import _bind, _save, _log
+from evidence_io import _bind, _save, _log, locked
+from source_policy import require
 
 # The plan supplies data. External authority comes from invocation flags.
 KINDS = {
@@ -38,46 +39,44 @@ PROPOSALS = {"ready_for_review", "draft_green"}
 ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError)
 
 
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
+def bind_inputs(item, base):
+    t = item.copy()
+    for key in ("repo", "map", "input", "review", "fixture", "fork_report"):
+        if key not in t:
+            continue
+        path = (base / t[key]).resolve(strict=True)
+        require(path.is_dir() if key in {"repo", "fixture"} else path.is_file(), "Invalid project path")
+        t[key] = str(path)
+        if key in {"map", "input"}:
+            require(path.stat().st_size <= 65536, "Oversized input")
+            t[key + "_sha256"] = sha256(path.read_bytes()).hexdigest()
+    return t
 
 
-def assignments(file):
+def assignments(file, *, allow_empty=False):
     raw = case.read(file)
+    if allow_empty and raw == {"tasks": []}:
+        return {}
     require(isinstance(raw, dict) and set(raw) == {"tasks"} and isinstance(raw["tasks"], list)
             and 1 <= len(raw["tasks"]) <= 100, "Expected 1–100 tasks")
     tasks = {}
     prs = set()
     for item in raw["tasks"]:
         require(isinstance(item, dict) and item.get("kind") in KINDS, "Unknown assignment")
-        t = item.copy()
-        required, optional = KINDS[t["kind"]]
-        require(required | {"id", "head"} <= set(t)
-                and not set(t) - required - optional - {"kind", "id", "head", "depends_on"},
+        required, optional = KINDS[item["kind"]]
+        require(required | {"id", "head"} <= set(item)
+                and not set(item) - required - optional - {"kind", "id", "head", "depends_on"},
                 "Unexpected or missing task fields")
+        t = bind_inputs(item, file.parent)
         name = t["id"]
         require(NAME.fullmatch(name) and name not in tasks and SHA.fullmatch(t["head"])
                 and t["head"] == t["head"].lower(), "Expected unique name and full lowercase commit")
         deps = t.setdefault("depends_on", [])
         require(isinstance(deps, list) and all(isinstance(x, str) for x in deps)
                 and len(set(deps)) == len(deps), "Invalid dependencies")
-        for key in ("repo", "map", "input", "review"):
-            if key in t:
-                path = (file.parent / t[key]).resolve(strict=True)
-                require(path.is_dir() if key == "repo" else path.is_file(), "Invalid project path")
-                t[key] = str(path)
-                if key in {"map", "input"}:
-                    require(path.stat().st_size <= 65536, "Oversized input")
-                    t[key + "_sha256"] = sha256(path.read_bytes()).hexdigest()
         if t["kind"] == "acceptance":
             require(isinstance(t["base"], str) and (SHA.fullmatch(t["base"]) or
                     t["base"].startswith(("refs/heads/", "refs/remotes/"))), "Expected upstream ref or SHA")
-            for key in ("fixture", "fork_report"):
-                if key in t:
-                    target = (file.parent / t[key]).resolve(strict=True)
-                    require(target.is_dir() if key == "fixture" else target.is_file(), "Invalid evidence input")
-                    t[key] = str(target)
         if t["kind"] == "pr":
             lead_fix.coordinates(t["repository"], t["pr"])
             require(t["pr"] <= 2147483647 and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,150}", t["branch"])
@@ -248,9 +247,16 @@ def execute(task, root, args):
         return dict(status="blocked", reason=type(error).__name__)
 
 
-def shift(tasks, args, state):
+def shift(tasks, args, state, *, append=False, permit=None):
     """Each dependency is evaluated in this sweep, never from a previous green PR."""
     out = args.out
+    binding = out / "plan.json"
+    if append and binding.exists():
+        require(all(tasks.get(n) == t for n, t in case.read(binding).items()),
+                "Assignments can be appended but not changed or removed")
+        _save(binding, tasks)
+    else:
+        _bind(binding, tasks)
     pending = set(tasks)
     current = {}
     history = getattr(args, "memory", None) or out / ".history.sqlite"
@@ -339,10 +345,10 @@ def shift(tasks, args, state):
                 resources = {t[k].casefold() for k in ("repo", "repository") if k in t}
                 if resources & occupied or len(wave) == args.workers:
                     continue
-                permit = getattr(args, "permit", None)
-                if permit is not None and not permit(t):
-                    prior = state.get(name, {})
-                    current[name] = (prior if prior.get("status", "").startswith("awaiting_") else
+                prior = state.get(name, {})
+                previous = prior.get("status", "")
+                if permit is not None and not permit(t, previous):
+                    current[name] = (prior if previous.startswith("awaiting_") else
                                      {"status": "deferred", "waiting_on": ["service_limit"]})
                     pending.remove(name)
                     continue
@@ -374,8 +380,8 @@ def shift(tasks, args, state):
     return board
 
 
-def run(args):
-    tasks = assignments(args.plan.resolve(strict=True))
+@contextmanager
+def queue(tasks, args):
     if getattr(args, "memory", None):
         require(not args.memory.is_symlink() and all(not args.memory.resolve().is_relative_to(t["repo"])
                 for t in tasks.values() if "repo" in t), "Keep shared history outside checkouts")
@@ -385,17 +391,21 @@ def run(args):
     require(not args.out.is_symlink(), "Expected a private state directory")
     args.out.mkdir(parents=True, mode=0o700, exist_ok=True)
     args.out = args.out.resolve()
-    fd = os.open(args.out / "queue.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with locked(args.out / "queue.lock"):
         binding = args.out / "plan.json"
         saved = args.out / "state.json"
+        require(not binding.is_symlink() and not saved.is_symlink(), "Invalid queue receipt")
         require(binding.exists() or not saved.exists(), "Queue lost its plan binding")
-        state = case.read(saved) if saved.exists() else {}
-        if binding.exists():
+        if args.push_task and binding.exists():
             original = case.read(binding)
             require(all(original.get(n) == tasks.get(n) and n in original for n in args.push_task),
                     "Cannot grant push authority to an unbound assignment")
+        yield case.read(saved) if saved.exists() else {}
+
+
+def run(args):
+    tasks = assignments(args.plan.resolve(strict=True))
+    with queue(tasks, args) as state:
         for tick in range(args.cycles):
             if tick:
                 remaining = args.interval
@@ -405,15 +415,9 @@ def run(args):
                     remaining -= delay
             if (args.out / "STOP").exists():
                 return {"status": "paused"}
-            if args.follow_plan and binding.exists():
-                fresh = assignments(args.plan.resolve(strict=True))
-                require(all(fresh.get(n) == t for n, t in case.read(binding).items()),
-                        "Assignments can be appended but not changed or removed")
-                tasks = fresh
-                _save(binding, tasks)
-            else:
-                _bind(binding, tasks)
-            board = shift(tasks, args, state)
+            if args.follow_plan and (args.out / "plan.json").exists():
+                tasks = assignments(args.plan.resolve(strict=True))
+            board = shift(tasks, args, state, append=args.follow_plan)
             if not args.follow_plan and not set(board.values()) & POLL and not any(
                     t["kind"] == "acceptance" and board[t["id"]] in ("passed", "awaiting_online")
                     for t in tasks.values()):

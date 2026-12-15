@@ -9,28 +9,13 @@ import re
 import subprocess
 import sys
 
+from benny_evidence import comparable_suite, fingerprint, read, save
 from benny_intake import coordinates, fetch_issue, normalize
+from benny_performance import baseline, compare
 from benny_project import check_map, git, snapshot, exercise, change, make_patch, digests
 from benny_reason import AwaitingAnswer, reason
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def fingerprint(value):
-    raw = json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    return hashlib.sha256(raw).hexdigest()
-
-
-def save(path, value):
-    fresh = path.with_suffix(".tmp")
-    with fresh.open("x", encoding="utf-8") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    fresh.replace(path)
-
-
-def read(path):
-    return json.loads(path.read_bytes())
 
 
 def intake(args, project):
@@ -129,14 +114,6 @@ def investigate(folder, case, replay=False):
     return prove(folder, case, ctx, plan, replay)
 
 
-def comparable_suite(suite):
-    # unittest includes wall time in otherwise deterministic output.
-    result = suite.copy()
-    for k in ("stderr", "stdout"):
-        result[k] = re.sub(r"(?m)^(Ran [0-9]+ tests? in )[0-9.]+s$", r"\1<elapsed>", suite[k])
-    return result
-
-
 def measurements(folder, label, files, project, plan, replay):
     """Retain raw evidence once. Compare observable behavior on each fresh execution."""
     path = folder / f"{label}.json"
@@ -166,7 +143,6 @@ def prove(folder, case, ctx, plan, replay):
     target = {"stdout": plan["expected_stdout"], "stderr": "", "exit": 0}
     performance = plan["kind"] == "performance"
     if performance:
-        from benny_performance import baseline, compare
         before, failure = baseline(folder, project, plan, files, target, replay)
         if failure:
             return {"status": failure}

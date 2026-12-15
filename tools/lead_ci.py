@@ -58,6 +58,15 @@ class InspectionError(RuntimeError):
     """GitHub did not supply a complete, understood result."""
 
 
+def repair_state(snapshot, head):
+    """Gate local work without hiding a failed check in the raw observation."""
+    if snapshot["head"] != head:
+        return "blocked"
+    if snapshot.get("pending_checks") or snapshot.get("action_required"):
+        return "pending"
+    return snapshot["state"]
+
+
 def _read_page(owner, repo, number, active, cursors):
     command = ["gh", "api", "--hostname", "github.com", "--method", "POST", "graphql",
                "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"repo={repo}",

@@ -15,7 +15,7 @@ class ContextContracts(unittest.TestCase):
         from context_lint import violations
         for name in ("AGENTS.md", ".cursor/rules/retry.mdc", ".cursorrules", "nested/CLAUDE.md",
                      ".github/copilot-instructions.md", "vendor/pstack/skills/a/SKILL.md",
-                     "docs/design.rst", ".agents/skills/x/agents/openai.yaml"):
+                     "docs/AGENTS.md", ".agents/skills/x/agents/openai.yaml"):
             with self.subTest(name=name):
                 self.assertTrue(list(violations(name, b"x" * 10000)))
         self.assertFalse(list(violations("tools/verify.py", b"x" * 10000)))

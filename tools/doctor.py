@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor/pstack"
 TREE = "dfb3ecd368c3a4cd2ec63e13f78d04cbb7d79473"
-RUNTIME_TREE = "45fa6f618474a3a3ae5be8eff0829c4ea260a6e0"
+RUNTIME_TREE = "c0ec294b099845800830d9bf8447860619f6cd00"
 CODEX = PACKAGE / "docs/harness/codex"
 
 

@@ -111,7 +111,7 @@ class FeedbackTests(Commands):
             codec = ffmpeg()
         except RuntimeError as exc:
             self.skipTest(str(exc))
-        jpg = ROOT / "vendor/pstack/docs/guide/images/recipes.jpg"
+        jpg = ROOT / "vendor/pstack/docs/guide/images/router.jpg"
         video = self.tmp / "demo.webm"
         subprocess.run([codec, "-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg",
                         "-framerate", "2", "-i", "pipe:0", "-threads", "1", "-vf", "scale=160:-2",

@@ -15,7 +15,4 @@ jobs:
           persist-credentials: false
       - run: python3.12 -IB tools/doctor.py --source-only
       - run: python3.12 -IB tools/context_lint.py
-      - run: |
-          for suite in '*contracts' 'doctor' 'acceptance*' 'product*' 'lead_ci' 'lead_pr' 'lead_fork*'; do
-            python3.12 -IB -m unittest discover -s tests -p "test_${suite}.py"
-          done
+      - run: python3.12 -IB -m unittest discover -s tests -v

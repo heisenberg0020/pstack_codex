@@ -1,19 +1,9 @@
 """Measure complete, isolated CLI invocations under a frozen operator budget."""
-from math import isfinite
 from statistics import median
 from time import perf_counter_ns
 
-from benny_project import run
-
-
-def validate(policy):
-    limits = {"min_baseline_ms", "max_after_ms", "min_speedup", "max_control_ratio"}
-    if (not isinstance(policy, dict) or set(policy) != limits | {"samples"}
-            or type(policy["samples"]) is not int or policy["samples"] not in (3, 5, 7, 9)
-            or any(type(policy[key]) not in (float, int) or not 0 < policy[key] <= 10000
-                   or not isfinite(policy[key]) for key in limits)
-            or policy["min_speedup"] <= 1 or policy["max_control_ratio"] < 1):
-        raise ValueError("Expected an odd sample count and bounded positive CLI performance thresholds")
+from benny_evidence import comparable_suite, read, save
+from benny_project import run, validate_performance as validate
 
 
 def sample(project, plan, *versions):
@@ -40,7 +30,6 @@ def sample(project, plan, *versions):
 
 
 def baseline(folder, project, plan, files, target, replay):
-    from benny_case import read, save
     path = folder / "before.json"
     if path.exists():
         before = read(path)
@@ -58,7 +47,6 @@ def baseline(folder, project, plan, files, target, replay):
 
 
 def equivalent(left, right):
-    from benny_case import comparable_suite
     return (left["stable"] and right["stable"] and left["symptom"] == right["symptom"]
             and left["control"] == right["control"]
             and comparable_suite(left["suite"]) == comparable_suite(right["suite"]))
@@ -81,7 +69,6 @@ def evaluate(before, after, policy):
 
 
 def compare(folder, project, plan, files, fixed, before, replay):
-    from benny_case import read, save
     path = folder / "after.json"
     if replay and not path.exists():
         raise RuntimeError("Missing original performance comparison")

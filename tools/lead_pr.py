@@ -1,56 +1,18 @@
 """Observe one GitHub PR head and optionally prepare a local Benny candidate."""
 import argparse
-from datetime import UTC, datetime
-import fcntl
+from contextlib import ExitStack
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benny_case as case
 import benny_watch
 from benny_intake import coordinates
-from lead_ci import InspectionError, SHA, inspect_pr
-
-
-class MonitorError(RuntimeError):
-    """The monitor or a local work precondition is blocked."""
-
-
-def _save(path, value):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            json.dump(value, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
-def _bind(path, value):
-    if path.is_symlink():
-        raise MonitorError("Expected a local monitor binding file")
-    if path.exists():
-        if case.read(path) != value:
-            raise MonitorError(f"Monitor directory already has a different {path.stem} binding")
-    else:
-        _save(path, value)
-
-
-def _log(path, phase, **fields):
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "a", encoding="utf-8") as file:
-        json.dump(dict(phase=phase, observed_at=datetime.now(UTC).isoformat(), **fields), file)
-        file.write("\n")
-        file.flush()
-        os.fsync(file.fileno())
+from evidence_io import MonitorError, _bind, _save, _log, locked
+from lead_ci import InspectionError, SHA, inspect_pr, repair_state
 
 
 def private_output(path):
@@ -72,6 +34,16 @@ def _read_report(path):
     return text
 
 
+def freeze_report(folder, text):
+    path = folder / "failure.txt"
+    if not path.exists():
+        with path.open("xb") as file:
+            file.write(text.encode("utf-8"))
+    if _read_report(path) != text:
+        raise MonitorError("Frozen report changed")
+    return path
+
+
 def _repair(args, out, target, observe, *, expected_state="failed"):
     if not args.codex:
         raise MonitorError("Local repair requires explicit Codex authorization")
@@ -80,7 +52,7 @@ def _repair(args, out, target, observe, *, expected_state="failed"):
 
     def guard():
         remote = observe("repair_guard")
-        if remote["state"] != expected_state or remote["head"] != target["head"] or remote.get("action_required"):
+        if repair_state(remote, target["head"]) != expected_state:
             raise MonitorError("PR is no longer failing at the locked head" if expected_state == "failed"
                                else "PR review is no longer current at the locked head")
         current_map = case.read(args.map)
@@ -142,10 +114,9 @@ def run(args):
         raise MonitorError("Expected a local monitor directory")
     out = args.out.resolve()
     private_output(out)
-    descriptor = os.open(out / "monitor.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "w") as lock:
+    with ExitStack() as stack:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(locked(out / "monitor.lock"))
         except BlockingIOError:
             raise MonitorError("Monitor directory is already in use") from None
         binding = out / "target.json"
@@ -175,10 +146,13 @@ def run(args):
                     delay = min(remaining, 60)
                     time.sleep(delay)
                     remaining -= delay
-            if observe("poll")["state"] != "pending":
+            status = observe("poll")["state"]
+            if status == "failed" and args.failure_report is not None:
+                status = repair_state(latest, target["head"])
+            if status != "pending":
                 break
         local = None
-        if latest["state"] == "failed" and not latest.get("action_required") and args.failure_report is not None:
+        if args.failure_report is not None and status == "failed":
             local = _repair(args, out, target, observe)
         return dict(target=target, observation=latest, local=local)
 

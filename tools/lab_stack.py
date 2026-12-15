@@ -13,7 +13,6 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,14 +20,15 @@ import tarfile
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.request import Request
-import venv
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineering_lab_env as env
-import engineering_lab as lab
+from arena import write
+from benny_project import git
+from engineering_lab import patched, spec_from
 from engineering_lab_env import require
-import lab_bootstrap as boot
+from lab_server import discover, python_runner, service
 import project_qa as qa
 
 LOCKS = {"requirements.txt", "requirements.lock", "package-lock.json"}
@@ -47,7 +47,7 @@ def inspect(src, commit):
             continue
         try:
             text = (src / name).read_text(encoding="utf-8")
-            boot.discover({name: text})
+            discover({name: text})
         except (SyntaxError, ValueError):
             continue
         path = Path(name)
@@ -154,10 +154,8 @@ def install_node(lock, cache, offline):
 
 
 def provision(src, plan, args, tmp, env_vars, report):
-    python = tmp / "venv/bin/runner"
     if any(s["entry"].endswith(".py") for s in plan["services"].values()):
-        venv.EnvBuilder(with_pip=False, symlinks=True).create(tmp / "venv")
-        python.symlink_to(Path(sys.executable).resolve())
+        python = python_runner(tmp)
     installed = report["dependencies"] = {}
     for service in plan["services"].values():
         entry = src / service["entry"]
@@ -254,27 +252,15 @@ def exercise(src, plan, order, tmp, report):
         for name in order:
             report["step"] = f"start {name}"
             svc = plan["services"][name]
-            deps = svc.get("depends_on", [])
-            with socket.socket() as sock:
-                sock.bind((qa.HOST, 0))
-                port = sock.getsockname()[1]
+            peers = {dep: origins[dep] for dep in svc.get("depends_on", [])}
             log = tmp / (name + ".log")
-            node = svc["entry"].endswith(env.NODE)
-            project = dict(entry=svc["entry"], driver="node" if node else "python")
-            argv = boot.launcher(project, src, db.parent, port)
-            profile = argv.index("-p") + 1
-            for dep in deps:
-                argv[profile] += f'\n(allow network-outbound (remote ip "localhost:{origins[dep]}"))\n'
-            if node:
-                argv[profile] += '(allow file-read-metadata (literal (param "LOG")))\n'
-                argv[1:1] = ["-D", f"LOG={log}"]
-            vars = dict(HOST=qa.HOST, PORT=str(port), HOME=str(db.parent), TMPDIR=str(db.parent),
-                        QA_DB=str(db), LC_ALL="C")
-            for dep in deps:
-                vars[dep.upper() + "_URL"] = f"http://{qa.HOST}:{origins[dep]}"
+            driver = "node" if svc["entry"].endswith(env.NODE) else "python"
+            project = dict(entry=svc["entry"], driver=driver)
+            variables = dict(QA_DB=str(db))
             if plan.get("login", {}).get("service") == name:
-                vars.update(QA_USER=user, QA_PASSWORD=password)
-            child = stack.enter_context(qa.process(argv, src, vars, log))
+                variables.update(QA_USER=user, QA_PASSWORD=password)
+            child, port = stack.enter_context(service(project, src, db.parent, log, dependencies=peers,
+                                                      variables=variables))
             with qa.deadline(timeout):
                 qa.wait_ready(child, port, svc["ready"], timeout, log)
             origins[name], children[name] = port, child
@@ -306,7 +292,7 @@ def exercise(src, plan, order, tmp, report):
 
 def run(args, report):
     repo = args.repo.resolve(strict=True)
-    head = lab.git(repo, "rev-parse", "HEAD").strip()
+    head = git(repo, "rev-parse", "HEAD").strip()
     files = env.tracked(repo, head)
     require(not any(env.PRIVATE.search(p) or Path(p).name in {".npmrc", ".netrc", "npm-shrinkwrap.json"}
                     for p in files), "Use a clean snapshot without credential files or installed packages")
@@ -315,7 +301,7 @@ def run(args, report):
         src = qa.snapshot(repo, head, {}, tmp, report)
         template, report["discovery"] = inspect(src, head)
         if not args.map:
-            lab.write(args.out / "plan.json", template)
+            write(args.out / "plan.json", template)
             report.update(status="inspected", step="plan")
             return
         raw = args.map.read_bytes()
@@ -326,10 +312,10 @@ def run(args, report):
         require(sys.platform == "darwin", "Local service sandbox requires macOS")
         if args.lab:
             report["step"] = "replay candidate"
-            _, original = env.load(repo, head, lab.spec_from(args.input), False)
+            _, original = env.load(repo, head, spec_from(args.input), False)
             require(all((src / p).read_bytes() == text.encode() for p, text in original.items()),
                     "Git snapshot does not match the tested source files")
-            updated, report["patch_sha256"] = boot.patched(repo, args.input, args.lab, original, head)
+            updated, report["patch_sha256"] = patched(repo, args.input, args.lab, original, head)
             for name, text in updated.items():
                 if original.get(name) != text:
                     path = src / name
@@ -342,7 +328,7 @@ def run(args, report):
                     NPM_CONFIG_OFFLINE="true", NPM_CONFIG_GLOBALCONFIG=str(tmp / "global.npmrc"))
         provision(src, plan, args, tmp, vars, report)
         exercise(src, plan, order, tmp, report)
-        require(lab.git(repo, "rev-parse", "HEAD").strip() == head, "Checkout moved during checks")
+        require(git(repo, "rev-parse", "HEAD").strip() == head, "Checkout moved during checks")
         verified = bool(plan.get("http") or plan.get("login") or plan.get("sqlite"))
         report.update(status="passed" if verified else "ready_only", step="complete")
 
@@ -366,7 +352,7 @@ def main(argv=None):
     except (OSError, SyntaxError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error,
             subprocess.SubprocessError, HTTPException, tarfile.TarError, zipfile.BadZipFile) as exc:
         report.update(status="blocked", error=str(exc))
-    lab.write(args.out / "report.json", report)
+    write(args.out / "report.json", report)
     print(json.dumps(report, ensure_ascii=False))
     return {"passed": 0, "failed": 1, "blocked": 2, "inspected": 0, "ready_only": 0}[report["status"]]
 

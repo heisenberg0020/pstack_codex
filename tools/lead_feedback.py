@@ -5,11 +5,7 @@ import re
 import selectors
 import subprocess
 import time
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
+from source_policy import require
 
 
 def review_packet(target, items, threads):

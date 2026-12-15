@@ -15,12 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arena_engineer as engine
 from arena import digest, read, validate, write
 from arena_match import evaluate, evidence, load_cases
-from benny_case import fingerprint
-
-
-def check(condition, message):
-    if not condition:
-        raise ValueError(message)
+from benny_evidence import fingerprint
+from source_policy import require as check
 
 
 def load(path):

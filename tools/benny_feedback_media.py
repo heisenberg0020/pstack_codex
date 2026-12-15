@@ -8,22 +8,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 import zlib
 
-from benny_case import fingerprint, save
-from benny_reason import SHARED, TEXT, decode_answer, record
+from benny_evidence import fingerprint, read_bytes as load, save
+from benny_reason import SHARED, TEXT, read_answer, record
 import benny_watch
 
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_BYTES = 32 * 1024 * 1024
-
-
-def load(path, limit):
-    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
-        raise ValueError("Expected a bounded regular local file")
-    with path.open("rb") as f:
-        data = f.read(limit + 1)
-    if not 0 < len(data) <= limit:
-        raise ValueError("File changed or exceeded size limit")
-    return data
 
 
 def png(data):
@@ -159,7 +149,7 @@ def ask(out, task, schema, data, images=()):
         request = work / "request.json"
         save(request, packet)
         benny_watch.worker(request, response, images=images)
-    return decode_answer(load(response, 100000), schema)
+    return read_answer(response, packet)
 
 
 def observe(out, items, paths):

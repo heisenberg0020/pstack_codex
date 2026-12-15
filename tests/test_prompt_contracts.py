@@ -9,7 +9,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import benny_feedback as feedback
 import benny_reason as worker
-import engineering_lab as lab
 import lead_feature
 
 
@@ -57,6 +56,7 @@ class WorkerContracts(unittest.TestCase):
             feedback.similar(SimpleNamespace(semantic=True), data, self.folder)
 
     def test_single_action(self):
+        import engineering_lab as lab
         for value in [dict(action="stop", query="also search"), dict(action="read", paths=["x", "x"]),
                       dict(action="terminal"), dict(action="edit_and_test", edits=[]),
                       dict(action="test", edits=[dict(path="x", old="a", new="b")])]:
@@ -64,6 +64,7 @@ class WorkerContracts(unittest.TestCase):
                 lab.actions(value)
 
     def test_prompt_examples_and_full_output_share_contract(self):
+        import engineering_lab as lab
         lines = [json.loads(line) for line in lab.PROMPT.splitlines() if line.startswith("{")]
         self.assertEqual([v["action"] for v in lines], lab.SCHEMA["properties"]["action"]["enum"])
         for value in lines:

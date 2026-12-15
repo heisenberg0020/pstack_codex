@@ -1,6 +1,5 @@
 """Persist a bounded Benny inbox and recheck proven symptoms on trusted Git revisions."""
 import argparse
-import fcntl
 from hashlib import sha256
 import json
 import os
@@ -15,14 +14,10 @@ import benny_case as case
 import benny_watch as watch
 from benny_project import replay_patch
 import engineering_memory as memory
-from lead_pr import _bind, _log, _save
+from evidence_io import locked, _bind, _log, _save
+from source_policy import require
 
 ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError)
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def head_of(repo):
@@ -374,9 +369,7 @@ def run(args):
             raise Stopped("deadline_reached")
         require(case.read(args.map) == project, "Application map changed")
 
-    fd = os.open(args.out / "listener.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with locked(args.out / "listener.lock"):
         binding = args.out / "maintenance-binding.json"
         require(binding.exists() == state_file.exists(), "Lost maintenance binding or counters")
         settings = dict(repo=str(args.repo), map=case.fingerprint(project), inbox=str(args.inbox),

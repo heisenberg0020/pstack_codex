@@ -1,6 +1,6 @@
 """Select bounded, literal Git blobs and disclose only requested source windows."""
 from io import BytesIO
-from itertools import batched, islice
+from itertools import islice
 import os
 import re
 import subprocess
@@ -18,27 +18,17 @@ def check_map(project):
     if not isinstance(project, dict):
         raise ValueError("Expected an application map")
     base = project.copy()
-    editable, support, tests = (base[key] for key in ("editable", "support", "tests"))
-    if not all(isinstance(group, list) and all(isinstance(p, str) for p in group)
-               for group in (editable, support, tests)) or not editable:
-        raise ValueError("Expected arrays of mapped paths and tests")
-    paths = editable + support
+    build = base.pop("build", None)
+    check_benny_map(base, max_files=MAX_FILES)
+    paths = base["editable"] + base["support"]
     names = {normalize("NFC", p.casefold()) for p in paths}
-    if len(names) != len(paths) or len(paths) > MAX_FILES or any(len(p.encode()) > 256 for p in paths):
+    if len(names) != len(paths) or any(len(p.encode()) > 256 for p in paths):
         raise ValueError("Oversize map or ambiguous file names")
-    if "build" in base:
-        build = base.pop("build")
-        if (not isinstance(build, list) or len(build) != 1 or build[0] not in support
+    if "build" in project:
+        if (not isinstance(build, list) or len(build) != 1 or build[0] not in base["support"]
                 or not build[0].endswith((".py", ".js", ".mjs", ".cjs"))
-                or build[0] == base["entry"] or build[0] in tests):
+                or build[0] == base["entry"] or build[0] in base["tests"]):
             raise ValueError("Build must name one separate read-only Python or Node script")
-    # Keep Benny's path, driver and test rules. Include each required reference
-    # in every batch without widening the limit for Benny's other callers.
-    core = {base["entry"], editable[0], *tests[:5]}
-    for group in batched(paths, 32):
-        selected = core.union(group)
-        check_benny_map({**base, "editable": [p for p in editable if p in selected],
-                         "support": [p for p in support if p in selected]})
 
 
 def snapshot(repo, commit, project):

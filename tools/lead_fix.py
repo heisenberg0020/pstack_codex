@@ -1,6 +1,5 @@
 """Reproduce a GitHub check annotation and, if authorized, follow one corrective push."""
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,9 +13,10 @@ import benny_case as case
 from benny_draft import github, preview
 from benny_intake import coordinates
 from benny_project import git
-from lead_ci import inspect_pr, SHA
+from evidence_io import _bind, _save, locked
+from lead_ci import inspect_pr, repair_state, SHA
 import lead_feedback
-from lead_pr import _bind, _read_report, _save, parse, private_output, run
+from lead_pr import _read_report, freeze_report, parse, private_output, run
 
 
 def pull(target):
@@ -34,28 +34,33 @@ def review_target(pr):
     return {"ref": base["ref"], "sha": base.get("sha"), "draft": pr["draft"]}
 
 
-def annotation(target, editable):
-    base = "repos/" + target["repository"]
-    head = target["head"]
-    checks = github("GET", f"{base}/commits/{head}/check-runs?per_page=100")
-    if checks["total_count"] != len(checks["check_runs"]):
+def named_check(target):
+    path = f"repos/{target['repository']}/commits/{target['head']}/check-runs?per_page=100"
+    checks = github("GET", path)
+    runs = checks["check_runs"]
+    if not isinstance(runs, list) or type(checks["total_count"]) is not int or checks["total_count"] != len(runs):
         raise ValueError("Incomplete check set")
-    selected = [check for check in checks["check_runs"]
-                if check["head_sha"] == head and check["name"] == target["check"]
-                and check["app"]["slug"] == "github-actions"]
-    if (len(selected) != 1 or type(selected[0]["id"]) is not int or selected[0]["id"] <= 0
-            or selected[0]["conclusion"] != "failure"):
+    matches = [c for c in runs if c["head_sha"] == target["head"] and c["name"] == target["check"]
+               and c["app"]["slug"] == "github-actions"]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous GitHub Actions check")
+    return matches[0] if matches else None
+
+
+def annotation(target, editable):
+    check = named_check(target)
+    if not check or type(check["id"]) is not int or check["id"] <= 0 or check["conclusion"] != "failure":
         raise ValueError("No unique failing Actions check")
-    if (target.get("ci_diagnostics") or "status" in selected[0]) and selected[0].get("status") != "completed":
+    if (target.get("ci_diagnostics") or "status" in check) and check.get("status") != "completed":
         raise ValueError("Incomplete GitHub Actions check")
-    number = selected[0]["id"]
-    annotations = github("GET", f"{base}/check-runs/{number}/annotations?per_page=100")
-    if len(annotations) != selected[0]["output"]["annotations_count"]:
+    number = check["id"]
+    annotations = github("GET", f"repos/{target['repository']}/check-runs/{number}/annotations?per_page=100")
+    if len(annotations) != check["output"]["annotations_count"]:
         raise ValueError("Incomplete check annotations")
     reports = [entry for entry in annotations if entry.get("title") == "Poteto regression"
                and entry.get("annotation_level") == "failure" and entry.get("path") in editable]
     if not reports and target.get("ci_diagnostics"):
-        return lead_feedback.ci_packet(target, selected[0], annotations, github)
+        return lead_feedback.ci_packet(target, check, annotations, github)
     message = reports[0].get("message") if len(reports) == 1 else None
     if (not isinstance(message, str) or not 1 <= len(message.strip()) <= 4000 or "\x00" in message):
         raise ValueError("Need a single bounded application regression annotation")
@@ -109,8 +114,10 @@ def push_once(args, target, folder, *, campaign_gate=None):
         raise ValueError("Local report changed during repair")
     state = inspect_pr(name, target["pr"], head, inspect_draft=args.inspect_draft)
     pr = pull(target)
-    eligible = state["state"] == "failed" if campaign_gate is None else campaign_gate(state, pr)
-    if (not eligible or state["head"] != head or state.get("action_required") or state.get("pending_checks")
+    status = repair_state(state, head)
+    eligible = status == "failed" if campaign_gate is None else (
+        status in {"failed", "passed", "draft_green"} and campaign_gate(state, pr))
+    if (not eligible
             or pr["state"] != "open" or pr["head"]["sha"] != head
             or review_target(pr) != case.read(args.out / "review-target.json")
             or pr["draft"] and not args.inspect_draft):
@@ -146,23 +153,18 @@ def follow(args, target):
     if intent.exists() or state["state"] != "failed" or not args.codex:
         return {"status": state["state"], "remote": state, "head": observed,
                 "pushed": intent.exists()}
-    if state.get("action_required") or state.get("pending_checks"):
-        return {"status": "pending", "remote": state, "head": observed, "pushed": False}
+    if (status := repair_state(state, observed)) != "failed":
+        return {"status": status, "remote": state, "head": observed, "pushed": False}
     _bind(out / "review-target.json", review_target(pr))
     if git(args.repo, "rev-parse", "HEAD").strip() != original:
         raise ValueError("Checkout is not at the failing head")
-    report = out / "failure.txt"
     if args.report:
         body = _read_report(args.report)
     else:
         found = annotation(target, case.read(args.map)["editable"])
         _bind(out / "annotation.json", found)
         body = found["report"]
-    if not report.exists():
-        with report.open("x", encoding="utf-8", newline="") as f:
-            f.write(body)
-    if _read_report(report) != body:
-        raise ValueError("Report changed")
+    report = freeze_report(out, body)
     flags = ["--repository", target["repository"], "--pr", str(target["pr"]), "--head", original,
              "--out", str(out / "monitor"), "--failure-report", str(report), "--map", str(args.map),
              "--repo", str(args.repo), "--codex", "--reworks", str(args.reworks),
@@ -170,7 +172,7 @@ def follow(args, target):
     result = run(parse(flags + (["--inspect-draft"] if args.inspect_draft else [])))
     local = result["local"]
     if not local:
-        return {"status": result["observation"]["state"], "remote": result["observation"]}
+        return {"status": repair_state(result["observation"], observed), "remote": result["observation"]}
     status = local.get("previous_status", local["status"])
     if status != "ready_for_review" or local["proposal_recheck"] != "passed" or not args.push:
         return {"status": status, "remote": result["observation"], "local": local}
@@ -191,9 +193,7 @@ def execute(args):
     target = dict(repository=args.repository, pr=args.pr, branch=args.branch, head=args.head,
                   check=args.check, draft=args.inspect_draft)
     private_output(args.out)
-    fd = os.open(args.out / "follow.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with locked(args.out / "follow.lock"):
         return follow(args, target)
 
 

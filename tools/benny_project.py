@@ -1,6 +1,7 @@
 """Immutable, operator-selected application map and bounded changes to its source."""
 from difflib import unified_diff
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 import re
 import subprocess
@@ -12,7 +13,17 @@ def git(repo, *args):
                                    stderr=subprocess.PIPE, timeout=15).decode("utf-8")
 
 
-def check_map(project):
+def validate_performance(policy):
+    limits = {"min_baseline_ms", "max_after_ms", "min_speedup", "max_control_ratio"}
+    if (not isinstance(policy, dict) or set(policy) != limits | {"samples"}
+            or type(policy["samples"]) is not int or policy["samples"] not in (3, 5, 7, 9)
+            or any(type(policy[key]) not in (float, int) or not 0 < policy[key] <= 10000
+                   or not isfinite(policy[key]) for key in limits)
+            or policy["min_speedup"] <= 1 or policy["max_control_ratio"] < 1):
+        raise ValueError("Expected an odd sample count and bounded positive CLI performance thresholds")
+
+
+def check_map(project, *, max_files=40):
     if not isinstance(project, dict):
         raise ValueError("Expected an application map")
     driver = project.get("driver", "python")
@@ -20,8 +31,7 @@ def check_map(project):
     if driver == "web":
         fields.add("observe")
     elif "performance" in project:
-        from benny_performance import validate
-        validate(project["performance"])
+        validate_performance(project["performance"])
         fields.add("performance")
     if set(project) - {"driver"} != fields or driver not in ("python", "node", "web"):
         raise ValueError("Unknown driver or unexpected application map fields")
@@ -32,7 +42,7 @@ def check_map(project):
     tests = project["tests"]
     if (not isinstance(project["repository"], str)
             or not re.fullmatch(r"[\w.-]+/[\w.-]+", project["repository"])
-            or not project["editable"] or len(set(paths)) != len(paths) or len(paths) > 40
+            or not project["editable"] or len(set(paths)) != len(paths) or len(paths) > max_files
             or project["entry"] not in paths
             or not all(re.fullmatch(r"[\w][\w.-]*(/[\w][\w.-]*)*", path) for path in paths)
             or not tests):
@@ -99,7 +109,8 @@ def change(files, edits, editable):
     return updated
 
 
-def make_patch(files, updated, editable):
+def render_patch(files, updated, editable):
+    """Render a bounded, canonical diff without applying it."""
     parts = []
     for path in editable:
         if files[path] == updated[path]:
@@ -112,12 +123,21 @@ def make_patch(files, updated, editable):
     patch = "".join(parts)
     if not patch or len(patch.encode()) > 16000 or len(parts) > 150:
         raise ValueError("Empty or oversized patch")
+    return patch
+
+
+def make_patch(files, updated, editable):
+    patch = render_patch(files, updated, editable)
     if replay_patch(files, patch) != updated:
         raise ValueError("Patch does not reproduce the tested sources")
     return patch
 
 
-def replay_patch(files, patch):
+def replay_patch(files, patch, *, expected_paths=None):
+    """Require exactly the original paths, plus any caller-approved creations."""
+    expected = files.keys() if expected_paths is None else dict.fromkeys(expected_paths).keys()
+    if not files.keys() <= expected:
+        raise ValueError("Refusing missing files")
     with TemporaryDirectory(prefix="benny-apply-") as temp:
         root = Path(temp)
         for path, text in files.items():
@@ -127,9 +147,9 @@ def replay_patch(files, patch):
                        cwd=root, input=patch.encode(), capture_output=True, check=True, timeout=10)
         if any(p.is_symlink() for p in root.rglob("*")):
             raise ValueError("Refusing symlinks")
-        if set(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) != set(files):
+        if {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} != expected:
             raise ValueError("Refusing new or missing files")
-        return {path: (root / path).read_bytes().decode() for path in files}
+        return {path: (root / path).read_bytes().decode() for path in expected}
 
 
 def digests(files):

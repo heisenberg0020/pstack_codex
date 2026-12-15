@@ -1,6 +1,7 @@
 """Independent Codex workers. They return data only and never run the target."""
 import json
 
+from benny_evidence import read_bytes
 from project_qa import unique_fields
 
 
@@ -13,6 +14,7 @@ def choice(*values):
     return {"type": "string", "enum": list(values)}
 
 
+MAX_ANSWER_BYTES = 100_000
 TEXT = {"type": "string"}
 SCHEMAS = {
     "triage": record(kind=choice("bug", "performance", "feature", "question", "reroute", "needs_info"),
@@ -71,6 +73,15 @@ def decode_answer(raw, schema):
     return result
 
 
+def read_answer(path, packet, *, max_bytes=MAX_ANSWER_BYTES):
+    """Check the original bytes before either a CLI or a chat answer is accepted."""
+    result = decode_answer(read_bytes(path, max_bytes), packet["schema"])
+    if (packet["schema"] == SCHEMAS["triage"] and result["kind"] == "performance"
+            and result["wrong_signal"] and "performance" in packet.get("data", {}).get("project", {})):
+        raise ValueError("Performance reports require correct output")
+    return result
+
+
 class AwaitingAnswer(Exception):
     pass
 
@@ -115,10 +126,4 @@ without an extra newline. Supply a different unaffected control. No code, URLs o
         request.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not response.exists():
         raise AwaitingAnswer(stage)
-    if response.stat().st_size > 100000:
-        raise ValueError("Invalid response file")
-    result = decode_answer(response.read_bytes(), SCHEMAS[stage])
-    if ("performance" in data.get("project", {}) and result.get("kind") == "performance"
-            and result["wrong_signal"]):
-        raise ValueError("Performance reports require correct output")
-    return result
+    return read_answer(response, details)
