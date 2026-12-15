@@ -114,6 +114,17 @@ class LeadPRTests(unittest.TestCase):
         self.handle.assert_not_called()
         self.git.assert_not_called()
 
+    def test_authorization_wait_never_dispatches_a_repair(self):
+        self.github.side_effect = [dict(observation("pending"), reason="action_required"), observation("passed")]
+        with patch("lead_pr.time.sleep"):
+            result = self.run_monitor("--run-id", "71", "--polls", "2", *self.repair)
+        self.assertEqual(result["observation"]["state"], "passed")
+        self.assertEqual([call.kwargs["run_id"] for call in self.github.call_args_list], [71, 71])
+        self.handle.assert_not_called()
+        for args in [(), ("--run-id", "72")]:
+            with self.assertRaises(lead_pr.MonitorError):
+                self.run_monitor(*args)
+
     def test_handoff_keeps_local_proposal_github_failure_and_replay_distinct(self):
         result = self.run_monitor(*self.repair, "--reworks", "1", "--replacements", "2")
         self.assertEqual(result["observation"]["state"], "failed")

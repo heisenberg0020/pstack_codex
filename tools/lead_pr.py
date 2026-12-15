@@ -74,7 +74,7 @@ def _repair(args, out, target, observe, *, expected_state="failed"):
 
     def guard():
         remote = observe("repair_guard")
-        if remote["state"] != expected_state or remote["head"] != target["head"]:
+        if remote["state"] != expected_state or remote["head"] != target["head"] or remote.get("action_required"):
             raise MonitorError("PR is no longer failing at the locked head" if expected_state == "failed"
                                else "PR review is no longer current at the locked head")
         current_map = case.read(args.map)
@@ -130,6 +130,8 @@ def _repair(args, out, target, observe, *, expected_state="failed"):
 
 def run(args):
     target = dict(repository=args.repository.lower(), pr=args.pr, head=args.head.lower())
+    if getattr(args, "run_id", None) is not None:
+        target["run_id"] = args.run_id
     if args.out.is_symlink():
         raise MonitorError("Expected a local monitor directory")
     out = args.out.resolve()
@@ -151,6 +153,8 @@ def run(args):
             nonlocal latest
             try:
                 flags = {"inspect_draft": True} if args.inspect_draft else {}
+                if "run_id" in target:
+                    flags["run_id"] = target["run_id"]
                 latest = inspect_pr(target["repository"], target["pr"], target["head"], **flags)
             except InspectionError:
                 _log(out / "observations.jsonl", phase, error="github_query_failed")
@@ -168,7 +172,7 @@ def run(args):
             if observe("poll")["state"] != "pending":
                 break
         local = None
-        if latest["state"] == "failed" and args.failure_report is not None:
+        if latest["state"] == "failed" and not latest.get("action_required") and args.failure_report is not None:
             local = _repair(args, out, target, observe)
         return dict(target=target, observation=latest, local=local)
 
@@ -178,6 +182,7 @@ def parse(argv=None):
     parser.add_argument("--repository", required=True, metavar="OWNER/REPO")
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--head", required=True, metavar="SHA")
+    parser.add_argument("--run-id", type=int, help="Also observe one Actions workflow run at the same head")
     parser.add_argument("--out", required=True, type=Path, metavar="NEW_OR_RESUME_DIR")
     parser.add_argument("--polls", default=1, type=int)
     parser.add_argument("--interval", default=60, type=int)
@@ -196,6 +201,8 @@ def parse(argv=None):
         parser.error("Provide a GitHub owner/repo and a positive PR number")
     if not SHA.fullmatch(args.head) or args.pr > 2_147_483_647:
         parser.error("Use a full GitHub commit SHA and a valid PR number")
+    if args.run_id is not None and args.run_id < 1:
+        parser.error("Use a positive workflow run ID")
     if not 1 <= args.polls <= 1440 or args.interval < 30:
         parser.error("Use 1–1440 polls and an interval of at least 30 seconds")
     repair = (args.failure_report is not None, args.map is not None, args.repo is not None, args.codex)

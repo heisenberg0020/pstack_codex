@@ -68,7 +68,7 @@ class CampaignTests(unittest.TestCase):
         self.enterContext(patch("benny_project.run", side_effect=driver))
         self.worker = self.enterContext(patch("benny_watch.worker", side_effect=answer))
         self.enterContext(patch("subprocess.run", side_effect=self.command))
-        self.sleep = self.enterContext(patch("lead_campaign.time.sleep"))
+        self.sleep = self.enterContext(patch("lead_campaign.time")).sleep
 
     def command(self, argv, **kwargs):
         self.assertEqual(argv[0], "git")

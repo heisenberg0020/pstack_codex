@@ -49,7 +49,7 @@ SHA = re.compile(r"[a-fA-F0-9]{40}")
 STATUS_STATES = {"SUCCESS": "passed", "EXPECTED": "pending", "PENDING": "pending",
                  "ERROR": "failed", "FAILURE": "failed"}
 CHECK_CONCLUSIONS = {"SUCCESS": "passed", "NEUTRAL": "skipped", "SKIPPED": "skipped",
-                     "ACTION_REQUIRED": "failed", "CANCELLED": "failed", "FAILURE": "failed",
+                     "ACTION_REQUIRED": "action_required", "CANCELLED": "failed", "FAILURE": "failed",
                      "STALE": "failed", "STARTUP_FAILURE": "failed", "TIMED_OUT": "failed"}
 CHECK_PENDING = {"IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"}
 
@@ -69,7 +69,7 @@ def _read_page(owner, repo, number, active, cursors):
     return _graphql(command)
 
 
-def _graphql(command):
+def _api(command):
     try:
         response = subprocess.run(command, check=True, capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL, timeout=15,
@@ -77,9 +77,31 @@ def _graphql(command):
         data = json.loads(response.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise InspectionError("GitHub PR query failed") from None
-    if not isinstance(data, dict) or data.get("errors"):
+    if not isinstance(data, dict):
         raise InspectionError("GitHub PR query failed")
     return data
+
+
+def _graphql(command):
+    data = _api(command)
+    if data.get("errors"):
+        raise InspectionError("GitHub PR query failed")
+    return data
+
+
+def _workflow(repository, run_id, head):
+    run = _api(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                f"repos/{repository}/actions/runs/{run_id}"])
+    if (type(run["id"]) is not int or run["id"] != run_id or run["head_sha"] != head
+            or run["repository"]["full_name"].lower() != repository.lower()):
+        raise InspectionError("Mismatched GitHub Actions run")
+    status, conclusion = run["status"], run["conclusion"]
+    if status == "completed":
+        if conclusion not in {c.lower() for c in CHECK_CONCLUSIONS}:
+            raise InspectionError("Unknown GitHub Actions conclusion")
+    elif status not in {"queued", "requested", "waiting", "pending", "in_progress"} or conclusion is not None:
+        raise InspectionError("Unknown GitHub Actions status")
+    return dict(id=run_id, status=status, conclusion=conclusion)
 
 
 THREAD_QUERY = """
@@ -179,15 +201,17 @@ def _accumulate(connection, name, rows, cursors, totals):
     return False
 
 
-def inspect_pr(repository: str, number: int, expected_head: str, *, inspect_draft=False) -> dict:
+def inspect_pr(repository: str, number: int, expected_head: str, *, inspect_draft=False, run_id=None) -> dict:
     """Return a fresh, read-only snapshot or raise on an unverified query.
 
     Counts are null if inspection stopped before collecting all pages.
     `passed` requires a successful rollup and check at the expected head,
     with GitHub's clear merge state and no outstanding review requirement.
+    A pinned workflow run can block an otherwise green PR, never replace the checks.
     """
     if (not isinstance(repository, str) or not REPOSITORY.fullmatch(repository)
             or repository.split("/")[1] in {".", ".."}
+            or run_id is not None and (type(run_id) is not int or run_id < 1)
             or type(number) is not int or not 1 <= number <= 2_147_483_647
             or not isinstance(expected_head, str) or not SHA.fullmatch(expected_head)):
         raise ValueError("Expected a GitHub owner/repo, positive PR number and full commit SHA")
@@ -256,6 +280,8 @@ def inspect_pr(repository: str, number: int, expected_head: str, *, inspect_draf
                 break
         else:
             raise InspectionError("GitHub PR results exceeded the page limit")
+        if run_id is not None:
+            result["workflow"] = _workflow(repository, run_id, expected_head)
     except (AttributeError, KeyError, TypeError, IndexError):
         raise InspectionError("Malformed GitHub PR results") from None
 
@@ -264,11 +290,24 @@ def inspect_pr(repository: str, number: int, expected_head: str, *, inspect_draf
     checks = list(rows["checks"].values())
     for kind in ("pending", "failed", "passed", "skipped"):
         result[f"{kind}_checks"] = checks.count(kind)
+    result["pending_checks"] += checks.count("action_required")
+    outcome = result["workflow"]["conclusion"] if run_id is not None else None
+    if "action_required" in checks or outcome == "action_required":
+        result["action_required"] = True
     if result["unresolved_threads"] or review in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
-        result["checks_passed"] = (rollup_state == "SUCCESS" and result["passed_checks"] > 0
+        result["checks_passed"] = ((run_id is None or outcome == "success")
+                                   and rollup_state == "SUCCESS" and result["passed_checks"] > 0
                                    and not result["failed_checks"] and not result["pending_checks"])
         return verdict("review_required", "unresolved_threads" if result["unresolved_threads"] else review.lower())
-    if result["failed_checks"] or rollup_state in {"ERROR", "FAILURE"}:
+    if result["failed_checks"] or outcome == "failure":
+        return verdict("failed", "checks_failed")
+    if result.get("action_required"):
+        return verdict("pending", "action_required")
+    if run_id is not None and outcome != "success":
+        if outcome is None:
+            return verdict("pending", "workflow_pending")
+        return verdict("blocked", "workflow_success_unverified")
+    if rollup_state in {"ERROR", "FAILURE"}:
         return verdict("failed", "checks_failed")
     if not checks:
         return verdict("pending", "checks_missing")

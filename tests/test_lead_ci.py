@@ -172,6 +172,43 @@ class LeadCITests(unittest.TestCase):
         self.assertEqual(self.inspect()["state"], "pending")
         self.assertEqual(self.inspect()["state"], "passed")
 
+    def test_action_required_is_not_a_code_failure_and_is_rechecked(self):
+        gate = check("fork-ci", conclusion="ACTION_REQUIRED")
+        self.gh.side_effect = [
+            response(checks=connection([gate]), rollup_state="FAILURE"),
+            response(checks=connection([gate, check("unit", conclusion="FAILURE")]), rollup_state="ERROR"),
+            response(checks=connection([gate]), reviewDecision="CHANGES_REQUESTED"),
+            response(checks=connection([check("fork-ci")])),
+        ]
+        waiting = self.inspect()
+        self.assertEqual((waiting["state"], waiting["reason"]), ("pending", "action_required"))
+        self.assertEqual((waiting["pending_checks"], waiting["failed_checks"]), (1, 0))
+        failed = self.inspect()
+        self.assertEqual((failed["state"], failed["failed_checks"]), ("failed", 1))
+        review = self.inspect()
+        self.assertEqual((review["state"], review["checks_passed"]), ("review_required", False))
+        self.assertEqual(self.inspect()["state"], "passed")
+
+    def test_workflow_waits_even_without_check_runs_and_does_not_grant_success(self):
+        def observed(conclusion, page, **facts):
+            run = dict(id=71, head_sha=HEAD, repository={"full_name": REPO}, status="completed",
+                       conclusion=conclusion)
+            run.update(facts)
+            self.gh.side_effect = [page, subprocess.CompletedProcess([], 0, json.dumps(run), "")]
+            return inspect_pr(REPO, 17, HEAD, run_id=71)
+
+        waiting = observed("action_required", response(rollup_state=None))
+        self.assertEqual((waiting["state"], waiting["reason"], waiting["checks"]),
+                         ("pending", "action_required", 0))
+        self.assertIn("repos/operator/example/actions/runs/71", self.gh.call_args.args[0])
+        self.assertEqual(observed("success", response(rollup_state=None))["reason"], "checks_missing")
+        self.assertEqual(observed("success", response())["state"], "passed")
+        self.assertEqual(observed("failure", response())["state"], "failed")
+        self.assertEqual(observed(None, response(), status="queued")["state"], "pending")
+        for mismatch in (dict(head_sha=OLD), dict(id=72), dict(repository={"full_name": "other/repo"})):
+            with self.subTest(mismatch=mismatch), self.assertRaises(InspectionError):
+                observed("success", response(), **mismatch)
+
     def test_no_success_or_no_successful_rollup_cannot_pass(self):
         self.gh.return_value = response(checks=connection([
             check("skipped", conclusion="SKIPPED"), check("neutral", conclusion="NEUTRAL"),
