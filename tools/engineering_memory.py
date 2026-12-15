@@ -9,11 +9,12 @@ import re
 import sqlite3
 import subprocess
 
-KINDS = {"qa", "pr", "candidate", "feedback", "feature", "maintenance"}
+KINDS = {"qa", "pr", "candidate", "feedback", "feature", "maintenance", "acceptance"}
 OUTCOMES = {"passed", "ready_for_review", "draft_green", "failed", "blocked", "regression",
             "resolved", "recurrence", "needs_reconciliation", "unverified", "review_required"}
 # Only the QA entry can trigger extra work. Other checks stay advisory.
 CHECKS = {
+    "acceptance": "verify_product_paths_at_final_commit",
     "qa": "replay_clean_archive",
     "maintenance": "compare_symptoms_and_controls",
     "pr": "reconcile_head_and_review",

@@ -75,9 +75,15 @@ Most linked guides are in Chinese. The [upstream pstack guide](vendor/pstack/doc
 
 | I want to | Start here | What to look for |
 | --- | --- | --- |
+| Find an existing feature | [Product review](docs/product-review.md) | Trace a visible label to existing behavior and record compatibility requirements |
+| Verify the final commit | [Acceptance checks](docs/acceptance.md) | Compare two builds, follow a local branch, reject stale evidence and check the merged tree |
+| Pick tasks at night and try the changes in the morning | [Chat checklist](docs/delivery.md#开发前后各试一次) | Reply with task numbers, then try each patch before approving a PR |
+| Start a project with several services | [Local setup](docs/lab-stack.md) | Offline Python and Node dependencies, SQLite, test sessions and service checks |
+| Try two Electron builds | [Desktop trials](docs/app-trial.md) | Separate launchers, screenshots, recordings and findings from the same steps |
+| Contribute from a fork | [Fork follow-up](docs/lead-fork.md) | Related issues, upstream changes, a trial merge and review updates |
 | Split a feature across agents | [Task coordination](docs/lead.md) · [Feature development](docs/feature.md) | Dependencies, saved progress, and a patch for review |
 | Investigate a bug report | [Benny](docs/benny.md) · [Screenshots and follow-up](docs/feedback.md) | Output before and after the fix, a control case, and an independent review |
-| Compare two implementations | [Arena](docs/arena.md) | Independent candidates, a blind review, and local test results |
+| Compare implementations | [Arena](docs/arena.md) · [Review panel](docs/arena.md#多候选工程评审) | Independent proposals, blind scoring, patch synthesis and replay |
 | Test a website or service | [Project QA](docs/project-qa.md) · [Sandcastle](docs/sandcastle.md) | Browser recordings, health checks, and a local rollback rehearsal |
 | Follow a PR within one repository | [PR follow-up](docs/pr-campaign.md) | CI failures, review comments, and fixes tied to specific commits |
 | Check for recurring bugs | [Maintenance and project memory](docs/maintenance.md) · [Persistent service](docs/lead-service.md) | Related reports and results from rerunning past cases |
@@ -100,9 +106,11 @@ After the review passes, inspect `candidate.patch`, `before.json`, `after.json`,
 
 ## Yorushika Player
 
-[Yorushika Player PR #19](https://github.com/Asuka-deer715/yorushika-player/pull/19) addressed a video search bug. The player included a video by another artist whose song had the same title. With the same four synthetic videos, the updated Electron app on macOS listed only the three matching versions. Switching between live performances, saving a favorite, and closing the preview preserved the original playback position and queue.
+[Yorushika Player #23](https://github.com/Asuka-deer715/yorushika-player/pull/23) puts the album guide and the existing story timeline behind one entry. Our first version added a second timeline. After talking with the maintainer, we moved song connections next to each song and kept the original interviews, journal and listening progress.
 
-All 295 local tests passed at that revision. A separate desktop script exercised the player on macOS. We did not test Windows, Linux, or signed-in streaming accounts. The [maintainer’s earlier feedback about existing users](https://github.com/Asuka-deer715/yorushika-player/pull/11#issuecomment-7648693249) shaped a question in the PR. When only one video matches, should it play immediately or should the player offer a chance to save it first?
+That experience shaped the [product and acceptance checks](docs/acceptance.md). In a post-merge replay, searching for the original menu label led us to the interview and progress code. The player’s targeted offline tests passed on both revisions, 9 on the base and 55 on the candidate. The merged tree matched the candidate. This replay used no streaming account.
+
+The earlier [PR #19](https://github.com/Asuka-deer715/yorushika-player/pull/19) was closed. A replay with synthetic media confirmed that a video by another artist no longer appeared among matches. Both builds still had missing resources. Desktop reports now show both outcomes.
 
 ## What PASS means
 

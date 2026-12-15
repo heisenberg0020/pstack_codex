@@ -1,0 +1,17 @@
+{
+  "product": {
+    "goals": [{
+      "id": "review_conflicts",
+      "entry": ["needs_review"],
+      "action": ["DictReader"],
+      "state": ["latest"],
+      "mode": "extend",
+      "preserve": ["latest_attempt", "stable_order"]
+    }]
+  },
+  "checks": {
+    "review_conflicts": ["python3.12", "-IB", "experiments/prototype-feedback/test_replay.py", "PrototypeReplay.test_v2_keeps_the_other_jobs"],
+    "latest_attempt": ["python3.12", "-IB", "experiments/prototype-feedback/test_replay.py", "PrototypeReplay.test_v2_newer_attempt_supersedes_an_old_conflict"],
+    "stable_order": ["python3.12", "-IB", "experiments/prototype-feedback/test_replay.py", "PrototypeReplay.test_v2_ignores_row_order_and_duplicate_reports"]
+  }
+}

@@ -109,7 +109,7 @@ def read_tasks(args, prior):
         lead.require("repo" not in task or task["repo"] == str(args.repo), "Unexpected checkout")
         if task["kind"] == "pr":
             lead.require(task["repository"] == args.repository, "Unapproved GitHub repository")
-        for key in ("map", "review", "input"):
+        for key in ("map", "review", "input", "fixture", "fork_report"):
             if key in task:
                 path = Path(task[key])
                 lead.require(path.is_relative_to(args.plan.parent) or path.is_relative_to(args.repo),

@@ -75,9 +75,15 @@ cmp "$work/proof/report.json" "$work/replay/report.json"
 
 | 我想做什么 | 从这里开始 | 能看到什么 |
 | --- | --- | --- |
+| 动手前找旧入口和重叠功能 | [产品检查](docs/product-review.md) | 从界面词定位旧行为，记录要保留的操作和维护者意见 |
+| 把验收跟到最终提交 | [版本验收](docs/acceptance.md) | 两版实测、上游冲突、过期证据和合并后的文件核对 |
+| 睡前选任务，醒后试改动 | [对话清单](docs/delivery.md#开发前后各试一次) | 回复编号选任务，亲测后再决定哪些可以提 PR |
+| 接手多服务项目 | [环境探测与启动](docs/lab-stack.md) | Python 和 Node 离线依赖、SQLite、测试登录和服务联调 |
+| 试用两版 Electron 应用 | [桌面试用与探索](docs/app-trial.md) | 独立启动入口、相同操作下的截图、录屏和异常 |
+| 向上游贡献 | [Fork 跟进](docs/lead-fork.md) | 查重、上游变化、试合并和跨轮评审意见 |
 | 把需求拆给多个执行者 | [工程派工](docs/lead.md) · [功能开发](docs/feature.md) | 任务依赖、接续记录和待审补丁 |
 | 调查用户报障 | [Benny](docs/benny.md) · [截图与回访](docs/feedback.md) | 修复前后的输出、对照用例和独立复核意见 |
-| 比较两种实现 | [Arena](docs/arena.md) | 独立候选、匿名评审和本地复测结果 |
+| 比较多种实现 | [Arena](docs/arena.md) · [多候选评审](docs/arena.md#多候选工程评审) | 独立候选、匿名评分、补丁融合与复测 |
 | 验收网页和服务 | [项目 QA](docs/project-qa.md) · [Sandcastle](docs/sandcastle.md) | 浏览器录屏、健康检查和本地回滚演练 |
 | 跟进同仓 PR | [多轮 PR 跟进](docs/pr-campaign.md) | 对应到具体提交的 CI 失败、评审意见和返工记录 |
 | 复查老问题 | [持续维护与工程记忆](docs/maintenance.md) · [常在线服务](docs/lead-service.md) | 相似报障线索和历史用例的复测结果 |
@@ -100,9 +106,11 @@ cmp "$work/proof/report.json" "$work/replay/report.json"
 
 ## 一次真实的桌面应用贡献
 
-[Yorushika Player #19](https://github.com/Asuka-deer715/yorushika-player/pull/19) 处理了一个同名歌曲问题。旧版把另一位歌手的视频也列了进来。在 macOS 上用相同的四段合成视频操作 Electron，新版只列出目标歌手的三个版本。切换两场 Live、收藏、关闭预览后，原来的播放进度和队列都保留了。
+[Yorushika Player #23](https://github.com/Asuka-deer715/yorushika-player/pull/23) 把作品图录和原有故事时间线放在一个入口里。我们起初做了第二条时间线。和维护者讨论后，曲目之间的呼应留在歌旁，原来的访谈、手账和解锁进度都要保留。
 
-这次用了项目专用的桌面脚本。该提交的 295 项本地测试通过，未覆盖 Windows、Linux 和真实平台账号。参考[维护者对已有用户体验的反馈](https://github.com/Asuka-deer715/yorushika-player/pull/11#issuecomment-7648693249)，我们在 PR 里请作者做个取舍。只找到一个视频时，是直接播放，还是多点一次，让用户有机会先收藏？
+这段经历促成了[产品检查和版本验收](docs/acceptance.md)。合并后，我们用新工具回放了原版和最终提交。输入「故事时间线」能找到旧入口及相邻的访谈和解锁代码。原版的 9 项、候选的 55 项定向离线测试通过，合并后的文件树与候选一致。这次回放使用了播放器自己的测试，没有重新登录流媒体平台。
+
+更早的 [#19](https://github.com/Asuka-deer715/yorushika-player/pull/19) 已关闭。用合成素材重放时，另一位歌手的同名视频从候选中消失了，两版仍有相同的资源加载错误。现在桌面报告会把这两件事分开写。
 
 ## 使用边界
 

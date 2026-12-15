@@ -24,6 +24,7 @@ from lead_pr import _bind, _save, _log
 
 # The plan supplies data. External authority comes from invocation flags.
 KINDS = {
+    "acceptance": ({"repo", "map", "base"}, {"fixture", "fork_report"}),
     "qa": ({"repo", "map"}, set()),
     "feature": ({"repo", "map", "input"}, set()),
     "feedback": ({"repo", "map", "input"}, set()),
@@ -69,6 +70,14 @@ def assignments(file):
                 if key in {"map", "input"}:
                     require(path.stat().st_size <= 65536, "Oversized input")
                     t[key + "_sha256"] = sha256(path.read_bytes()).hexdigest()
+        if t["kind"] == "acceptance":
+            require(isinstance(t["base"], str) and (SHA.fullmatch(t["base"]) or
+                    t["base"].startswith(("refs/heads/", "refs/remotes/"))), "Expected upstream ref or SHA")
+            for key in ("fixture", "fork_report"):
+                if key in t:
+                    target = (file.parent / t[key]).resolve(strict=True)
+                    require(target.is_dir() if key == "fixture" else target.is_file(), "Invalid evidence input")
+                    t[key] = str(target)
         if t["kind"] == "pr":
             lead_fix.coordinates(t["repository"], t["pr"])
             require(t["pr"] <= 2147483647 and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,150}", t["branch"])
@@ -196,11 +205,28 @@ def project(t, root, args):
                 **{k: record[k] for k in ("digest", "patch_sha256") if k in record})
 
 
+def acceptance_task(t, root, memory, *, reuse):
+    import acceptance
+    repo, target = Path(t["repo"]), root / "acceptance"
+    if acceptance.revision(repo, "HEAD") != t["head"]:
+        return dict(status="stale", reason="changed_candidate")
+    result = acceptance.verify(repo, t["base"], "HEAD", Path(t["map"]), target,
+                               memory=memory, reuse=reuse,
+                               expected={"head": t["head"], "config": t["map_sha256"]},
+                               fixture=Path(t["fixture"]) if "fixture" in t else None,
+                               fork=Path(t["fork_report"]) if "fork_report" in t else None)
+    if result.get("head", t["head"]) != t["head"]:
+        return dict(status="stale", reason="changed_candidate")
+    return {k: v for k, v in result.items() if k != "inputs"}
+
+
 def execute(task, root, args):
     try:
         t = prepare(task, root)
         if t["kind"] == "pr":
             return follow(t, root, args)
+        if t["kind"] == "acceptance":
+            return acceptance_task(t, root, getattr(args, "memory", None), reuse=False)
         require(case.git(t["repo"], "rev-parse", "HEAD").strip() == t["head"], "Stale project")
         if t["kind"] == "feedback":
             return investigate(t, root, args)
@@ -233,6 +259,9 @@ def shift(tasks, args, state):
         prior = state.get(name, {})
         status = prior.get("status", "")
         task = tasks[name]
+        if task["kind"] == "acceptance" and status:
+            return acceptance_task(prepare(task, out / name), out / name, getattr(args, "memory", None),
+                                   reuse=True)
         if status in SUCCESS and task["kind"] not in ("qa", "pr"):
             return {"status": "blocked", "reason": "invalid_cached_result"}
         if task["kind"] == "feature":
@@ -302,6 +331,9 @@ def shift(tasks, args, state):
                     cached = {"status": "blocked", "reason": "unreadable_receipt"}
                 if cached:
                     current[name] = cached
+                    if t["kind"] == "acceptance" and state.get(name) != cached:
+                        state[name] = cached
+                        _save(out / "state.json", state)
                     pending.remove(name)
                     continue
                 resources = {t[k].casefold() for k in ("repo", "repository") if k in t}
@@ -382,7 +414,9 @@ def run(args):
             else:
                 _bind(binding, tasks)
             board = shift(tasks, args, state)
-            if not args.follow_plan and not set(board.values()) & POLL:
+            if not args.follow_plan and not set(board.values()) & POLL and not any(
+                    t["kind"] == "acceptance" and board[t["id"]] in ("passed", "awaiting_online")
+                    for t in tasks.values()):
                 break
         values = set(board.values())
         status = ("passed" if values <= SUCCESS else
