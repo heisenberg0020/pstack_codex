@@ -11,6 +11,8 @@
 
 裁判与主控来自不同厂商，裁判与 B 使用同一模型。匿名化隐藏分配关系，无法消除风格偏好或正文里的自我标识。发送前检查两份正文。普通模式只交付文本，由主控检查和验证。工程模式由本地受限程序执行修改和测试。两种模式均不共享聊天历史，不改全局 Provider、其他项目或云端 dot。
 
+双候选保留上述默认设置。要让更多模型在同一提交上竞争，使用[多候选工程评审](#多候选工程评审)。
+
 ## 凭据
 
 工具先找环境变量 `DEEPSEEK_API_KEY`，未设置才读取 `~/.config/poteto/deepseek-api-key`。文件只放一行密钥，由当前用户持有，权限设为 600。不要粘贴到聊天、命令参数或仓库。macOS 默认 zsh 可用以下命令首次保存。
@@ -106,6 +108,52 @@ python3.12 -IB tools/arena_match.py --run "$run" \
 ```
 
 `match.json` 给出每个用例的症状、对照、原测试以及两份补丁的摘要。`eligible` 只列出全部检查通过的候选。主控还需核查改动范围和非样例行为。在本次外发许可内，才可另用 `judge` 请求匿名评审。
+
+## 多候选工程评审
+
+[arena_panel.py](../tools/arena_panel.py) 接收 2 至 8 个工程候选、主控和 1 至 3 个外部裁判。主控与外部裁判须来自不同厂商。它在本机准备任务、运行补丁、汇总独立评分并复测融合结果。由主控把题目交给各席位，再把答卷放回对应目录。程序不发送模型请求，不读取密钥，不修改检出。席位配置是声明，主控须另核实际模型、独立会话和发送授权。
+
+在目标仓库根目录执行。下例的第三席是另一个独立的 GPT 会话，想换厂商时用实际获准的 `厂商/模型` 标识替换即可。
+
+```sh
+work=$(mktemp -d)
+run="$work/panel"
+cat > "$work/roles.json" <<'JSON'
+{
+  "controller": "openai/current",
+  "candidates": ["openai/gpt-6.2-sol", "deepseek/deepseek-v4-pro", "openai/gpt-6.2-sol"],
+  "judges": ["deepseek/deepseek-v4-pro"],
+  "rubric": ["读取完整数量", "保留原先单个数字的行为", "改动范围小且易读"]
+}
+JSON
+python3.12 -IB tools/arena_panel.py prepare --run "$run" --panel "$work/roles.json" \
+  --map examples/feedback/node/project.json --brief examples/arena/cart.json
+```
+
+1. `prepare` 可再带最多 8 份 `--extra` 隐藏样例，格式与 `--brief` 相同，题目相同且输入互异。按配置顺序把各自的 `candidate-1/request.json`、`candidate-2/request.json` 等和获准的基线材料分别交给候选。只接收对固定提交的统一 diff，UTF-8、LF 换行，放入各自的 `answer.patch`。不要交出整个批次目录。
+2. 执行 `python3.12 -IB tools/arena_panel.py review --run "$run"`。无答卷的席位记为缺席，空白、CRLF 或非 UTF-8 答卷只淘汰对应席位。各补丁在同一基线上独立检查改动范围、构建、复现、对照、原测试及隐藏样例。通过不足两份就停止。`checks/match.json` 保存判定、答卷摘要及每份用例、原始输出和媒体的 SHA-256。评审后若答卷或复测证据变动，`finish` 会拒绝沿用旧评分。
+3. `judge-0` 是主控，`judge-1` 起按配置顺序分配。各自只读本席的 `request.json`，不要看对方评分、席位目录或 `mapping.json`。材料使用随机代号和原版行号，不能消除代码风格或自我标识带来的偏好。每份 `response.json` 都要包含本席的 `request_id` 和全部入选代号。按判据顺序各给 0 至 2 分，并写明理由。可在 `grafts` 推荐其他候选的独立片段，使用评审材料里的实际编号。以下为两份入选的格式示例。
+
+```json
+{
+  "request_id": "从本席请求复制",
+  "ratings": {
+    "X1": {"scores": [2, 2, 2], "reason": "只改取值位置，保留调用接口"},
+    "X2": {"scores": [2, 2, 1], "reason": "完整读取数量，但改了无关显示逻辑"}
+  },
+  "grafts": {}
+}
+```
+
+运行 `python3.12 -IB tools/arena_panel.py finish --run "$run" --out "$work/result"`。每位评审单独加总分数。所有人选出同一个唯一最高分时，自动采用它为基础，移植所有评审一致推荐的片段。重叠改动会报 `conflict`，并列或分歧会报 `needs_decision`。主控核对 `decision.json` 中的各方理由后，可在新输出目录重跑 `finish`，加 `--pick "$work/pick.json"` 指定取舍。使用当前评审的摘要，避免旧决定误用于另一批代码。
+
+```json
+{"review_sha256":"复制 decision.json 对应值","base":"X1","reason":"保留原接口","grafts":{"X2.3":"单独移植输入归一化"}}
+```
+
+每次融合都从原始提交重建，重新运行全部样例。只有 `ready_for_review` 才导出 `candidate.patch`。回归时看 `replay/match.json`。程序按行合并，无法自动化解同一段代码的不同写法。需要手写新实现时让它作为新提案再测。复测通过后按[对话清单](delivery.md#开发前后各试一次)交给用户亲测。
+
+运行 `python3.12 -IB tests/test_arena_panel.py -v` 可用固定答卷重演真实 Node 购物车、隐藏题淘汰和自动融合。评分分歧、冲突、回归阻断和证据变化使用离线测试替身。
 
 ## 本次合成题的观察
 

@@ -1,8 +1,10 @@
 """Replay both Arena patches under the same trusted map and held-out examples."""
 import argparse
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -24,19 +26,48 @@ def compare(args):
             or any(read(args.run / seat / "task.txt") != brief["task"] for seat in answers)):
         raise ValueError("Mismatched engineering candidate")
     files = engine.snapshot(repo, commit, project)
+    tests = load_cases(project, brief, args.extra)
+    out = args.out.resolve()
+    if out.is_relative_to(repo):
+        raise ValueError("Use an external directory")
+    return evaluate(project, files, tests, answers, out, commit, digest(plan))
+
+
+def load_cases(project, brief, extra_paths):
+    if len(extra_paths) > 8:
+        raise ValueError("Use at most 8 holdouts")
     tests = [brief]
-    for path in args.extra:
+    for path in extra_paths:
         extra = engine.load_brief(path, web=project.get("driver") == "web")
         if extra["task"] != brief["task"] or any(t["stdin"] == extra["stdin"] for t in tests):
             raise ValueError("Expected the same task and unique holdout examples")
         tests.append(extra)
-    out = args.out.resolve()
-    if out.is_relative_to(repo) or len(tests) > 9:
-        raise ValueError("Use an external directory and at most 8 holdouts")
+    return tests
+
+
+def evidence(root):
+    """Bind raw observations, including browser media, independently of their verdict."""
+    manifest = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("Linked check evidence")
+        if path == root / "match.json" or path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError("Expected regular evidence files")
+        with path.open("rb") as f:
+            manifest[path.relative_to(root).as_posix()] = file_digest(f, "sha256").hexdigest()
+    return manifest
+
+
+def evaluate(project, files, tests, answers, out, commit, plan_sha, *, malformed=None):
+    """Replay labeled patches from a single trusted snapshot, including all holdouts."""
+    if not answers or not all(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", key) for key in answers):
+        raise ValueError("Expected simple patch labels")
     out.mkdir(mode=0o700)
     patches = {seat: digest(patch) for seat, patch in answers.items()}
-    summary = dict(commit=commit, plan_sha256=digest(plan), patches=patches,
-                   **engine.fingerprints(project, brief, files), checks={})
+    summary = dict(commit=commit, plan_sha256=plan_sha, patches=patches,
+                   **engine.fingerprints(project, tests[0], files), checks={})
     for index, task in enumerate(tests):
         folder = out / str(index)
         folder.mkdir()
@@ -63,6 +94,9 @@ def compare(args):
                 checks = {"patch_or_execution": False}
             summary["checks"].setdefault(seat, []).append(checks)
     summary["eligible"] = [s for s, runs in summary["checks"].items() if all(all(r.values()) for r in runs)]
+    summary["evidence"] = evidence(out)
+    if malformed:
+        summary["malformed"] = malformed
     write(out / "match.json", summary)
     return summary
 
