@@ -18,6 +18,40 @@ class Follow(unittest.TestCase):
     save = test_acceptance.Acceptance.save
     verify = test_acceptance.Acceptance.verify
 
+    def test_advice_and_drafts_keep_online_result_bound_to_the_same_run(self):
+        memory = self.root / "decisions.sqlite"
+        self.spec["online"] = ["pause"]
+        self.save()
+        first = self.verify(memory=memory)
+        product_review.record(self.repo, memory, dict(key="tone", kind="preference", source="user",
+                              summary="Muted colors", applies_to=["reader"]), confirmed=True)
+        product_review.record(self.repo, memory, dict(key="idea", kind="maintainer", source="review",
+                              summary="Consider a second view", requirements=["panel"]))
+        view = acceptance.preview(self.repo, self.base, self.config, memory)
+        self.assertEqual(["tone"], [x["key"] for x in view["lessons"]])
+        self.assertEqual(["idea"], [x["key"] for x in view["drafts"]])
+        result = self.verify(memory=memory, online=dict(proof=first["proof"], results={"pause": "passed"}))
+        self.assertEqual(("passed", first["evidence"], False),
+                         (result["status"], result["evidence"], result["approved"]))
+
+    def test_only_applicable_decisions_invalidate_evidence(self):
+        memory = self.root / "decisions.sqlite"
+        event = dict(key="nav", kind="user", source="user", summary="Keep history", applies_to=["keep"])
+        first = self.verify(memory=memory)
+        product_review.record(self.repo, memory, event, confirmed=True)
+        self.assertEqual(first, self.verify(memory=memory, reuse=True))
+        event["applies_to"] = ["other", "reader"]
+        product_review.record(self.repo, memory, event, confirmed=True)
+        self.assertEqual("stale", self.verify(memory=memory, reuse=True)["status"])
+        second = self.verify(memory=memory)
+        event["summary"] = "Keep the current page"
+        product_review.record(self.repo, memory, event)
+        self.assertEqual(second, self.verify(memory=memory, reuse=True))
+        product_review.record(self.repo, memory, event, confirmed=True)
+        self.assertEqual("stale", self.verify(memory=memory, reuse=True)["status"])
+        product_review.withdraw(self.repo, memory, "nav")
+        self.assertEqual("stale", self.verify(memory=memory, reuse=True)["status"])
+
     def test_reordering_shared_commands_invalidates_old_proof(self):
         initial = self.verify()
         self.assertEqual("passed", initial["status"])

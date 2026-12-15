@@ -178,6 +178,8 @@ def publish(case, patch, changed, base, repository, branch):
 
 
 def run(args):
+    if type(args.publish) is not bool or (args.publish and not args.repository):
+        raise ValueError("Publication requires explicit authority and an authorized repository")
     folder = args.case.resolve(strict=True)
     with (folder / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

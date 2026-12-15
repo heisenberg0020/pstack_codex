@@ -14,24 +14,13 @@ from unicodedata import normalize
 import zipfile
 
 import arena_workspace as workspace
-from benny_case import comparable_suite
+from benny_evidence import comparable_suite
 from benny_project import git
 import benny_sandbox
+from source_policy import PRIVATE, SENSITIVE, check_disclosure, require, tested_path
 
 NODE = (".cjs", ".mjs", ".js")
 ALLOWED = NODE + (".py", ".json", ".txt", ".toml", ".csv", ".md", ".html", ".css")
-PRIVATE = re.compile(r"(?:^|[/_.-])(?:env|credentials?|tokens?|secrets?|keychain|passwords?|"
-                     r"private[-_]?key|auth[-_]?token|api[-_]?key|node_modules)(?:[/_.-]|$)", re.I)
-SENSITIVE = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{16,}"
-                       r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bBearer\s+[a-z0-9._~+/-]{16,}"
-                       r"|://[^/\s:]+:[^/\s@]+@"
-                       r"|(?:password|api[_-]?key|secret|token)['\"]?\s*[:=]\s*['\"][^'\"]{5,}"
-                       r"|(?:/Users/|/home/|[A-Z]:\\Users\\)", re.I)
-
-
-def require(check, reason):
-    if not check:
-        raise ValueError(reason)
 
 
 def safe(path):
@@ -40,19 +29,10 @@ def safe(path):
             and not PRIVATE.search(path))
 
 
-def check_disclosure(data):
-    require(not SENSITIVE.search(json.dumps(data, ensure_ascii=False).replace('\\"', '"')),
-            "Potentially private material in selected text or diagnostics")
-
-
 def tracked(repo, head):
     require(Path(git(repo, "rev-parse", "--show-toplevel").strip()).resolve() == repo,
             "Expected the Git checkout root")
     return set(git(repo, "ls-tree", "-r", "-z", "--name-only", head).split("\0")) - {""}
-
-
-def tested_path(path):
-    return bool(re.search(r"(^|/)(?:tests?/|test_|smoke[.]|test[.]|[^/]+[.](?:test|spec)[.])", path))
 
 
 def node_script(package, name):

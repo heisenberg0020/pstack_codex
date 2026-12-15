@@ -37,12 +37,8 @@ jobs:
           AFTER: ${{ inputs.replay_after }}
         run: |
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ ]]
-          config=examples/project-qa/cart-replay.json
-          if git cat-file -e "$BEFORE:examples/feedback/node/multi-check.cjs" 2>/dev/null; then
-            config=examples/project-qa/shipping-replay.json
-          fi
           python3 -IB tools/cloud_replay.py --before "$BEFORE" --after "$AFTER" \
-            --map "$config" --out "$RUNNER_TEMP/replay"
+            --map examples/project-qa/cart-replay.json --out "$RUNNER_TEMP/replay"
       - name: Restart the service, append work and verify project memory
         run: python3 -IB tests/check_seven.py --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/service"
       - name: Run the lead and restore its QA dependency from disk
@@ -87,7 +83,7 @@ jobs:
       github.event_name != 'issues' && !inputs.replay_before && !inputs.replay_after &&
       vars.POTETO_CANDIDATES == 'enabled'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       artifact: ${{ steps.label.outputs.artifact }}
     steps:

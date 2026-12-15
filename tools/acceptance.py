@@ -1,7 +1,6 @@
 """Review the baseline and verify an exact candidate using trusted local checks."""
 import argparse
 from contextlib import contextmanager
-import fcntl
 from hashlib import sha256
 import json
 import os
@@ -17,21 +16,21 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_trial as desktop
 import lead_fork
-from lead_pr import _save
+import evidence_io
+import engineering_memory
+import lead_ci
+import source_policy
 import product_review
 import project_qa as qa
 
-require = desktop.require
+require = source_policy.require
+digest = engineering_memory.digest
 SHA = re.compile("[0-9a-f]{40}")
 BAD_INPUT = (OSError, TypeError, ValueError, KeyError, AttributeError, subprocess.SubprocessError, RuntimeError)
 
 
 def read(path):
     return json.loads(path.read_bytes(), object_pairs_hook=qa.unique_fields)
-
-
-def digest(obj):
-    return sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def revision(repo, ref):
@@ -92,6 +91,7 @@ def environment_id(repo, plan, fixture):
     if plan.get("node_modules") or ui.get("node_modules"):
         deps = repo / "node_modules"
         require(deps.is_dir() and not deps.is_symlink(), "Expected preinstalled project dependencies")
+        evidence["manifests"] = qa.manifests(repo)
         evidence["dependencies"] = desktop.tree(deps, links=True)
     if ui and "PSTACK_ELECTRON" in os.environ:
         evidence["electron"] = desktop.digest(Path(os.environ["PSTACK_ELECTRON"]))
@@ -108,13 +108,9 @@ def command_checks(repo, plan, pair, folder, env_id):
             continue
         with TemporaryDirectory(prefix="verify-") as temp:
             tmp = Path(temp).resolve()
-            cwd = qa.snapshot(repo, commit, plan, tmp, {})
+            cwd = qa.snapshot(repo, commit, {}, tmp, {})
             if plan.get("node_modules"):
-                for filename in ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"):
-                    if (cwd / filename).exists() or (repo / filename).exists():
-                        require(desktop.digest(cwd / filename) == desktop.digest(repo / filename),
-                                "Dependencies do not match the pinned checkout")
-                require(desktop.tree(cwd / "node_modules", links=True) == env_id["dependencies"],
+                require(qa.copy_dependencies(repo, cwd) == env_id["dependencies"],
                         "Dependencies changed during preparation")
             env = dict(desktop.environment(tmp, {}, side), CI="1")
             def run(argv, label):
@@ -125,17 +121,11 @@ def command_checks(repo, plan, pair, folder, env_id):
             for name, argv in selected.items():
                 code = run(argv, name)
                 states[name][side] = code
-    results = {}
-    for name, codes in states.items():
-        if any(c not in (0, 1) for c in codes.values()):
-            result = "unverified"
-        elif name in skip:
-            result = "candidate_passed" if codes["candidate"] == 0 else "candidate_failed"
-        else:
-            result = {(0, 0): "preserved", (1, 0): "fixed", (0, 1): "regressed",
-                      (1, 1): "unresolved"}[codes["original"], codes["candidate"]]
-        results[name] = result
-    return results
+    def success(code):
+        return {0: True, 1: False}.get(code)
+
+    return {name: desktop.verdict(success(codes.get("original")), success(codes.get("candidate")),
+                                  candidate_only=name in skip) for name, codes in states.items()}
 
 
 def exercise(repo, plan, pair, folder, fixture, env_id, requirements):
@@ -146,7 +136,7 @@ def exercise(repo, plan, pair, folder, fixture, env_id, requirements):
     if "desktop" in plan:
         ui = plan["desktop"]
         config = folder / "desktop.json"
-        _save(config, ui)
+        evidence_io._save(config, ui)
         trial = folder / "pair"
         desktop.prepare(argparse.Namespace(repo=repo, base=pair["original"], candidate=pair["candidate"],
                                           patch=None, fixture=fixture, map=config, out=trial))
@@ -177,18 +167,28 @@ def exercise(repo, plan, pair, folder, fixture, env_id, requirements):
     return dict(status=status, checks=checks, missing=missing, online_required=pending, **summary)
 
 
+def implementation(plan):
+    modules = (qa, desktop, evidence_io, product_review, source_policy, engineering_memory,
+               lead_fork, lead_ci)
+    drivers = [Path(__file__), *(Path(m.__file__) for m in modules)]
+    ui = plan.get("desktop", {})
+    if ui.get("steps") or "explore" in ui:
+        import benny_browser
+        drivers.extend((desktop.DRIVER, Path(benny_browser.__file__)))
+    return digest({p.name: desktop.digest(p) for p in drivers})
+
+
 def inputs(repo, base, head, config, fixture, memory, fork):
     raw = config.read_bytes()
     plan = json.loads(raw, object_pairs_hook=qa.unique_fields)
     validate(plan)
     b, h = revision(repo, base), revision(repo, head)
-    notes = product_review.notes(repo, memory)
+    lessons, _ = product_review.applicable_notes(repo, memory, plan["product"]["goals"])
+    notes = product_review.decisions(lessons)
     source = dict(repo=str(repo), base=b, head=h, tree=tree_id(repo, h),
                   config=sha256(raw).hexdigest(), notes=digest(notes),
                   environment=environment_id(repo, plan, fixture))
-    drivers = ["acceptance.py", "product_review.py", "lead_fork.py", "project_qa.py",
-               "app_trial.py", "desktop_qa.cjs"]
-    source["implementation"] = digest([desktop.digest(HERE / f) for f in drivers])
+    source["implementation"] = implementation(plan)
     if fork:
         update = read(fork)
         source["fork"] = {key: update["target"][key] for key in ("base", "head")}
@@ -201,15 +201,13 @@ def locked(out, repo):
     require(not out.is_symlink() and not out.resolve().is_relative_to(repo), "Use private output outside repo")
     out.mkdir(mode=0o700, exist_ok=True, parents=True)
     require(not out.stat().st_mode & 0o077, "Output must be private")
-    fd = os.open(out / "acceptance.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with evidence_io.locked(out / "acceptance.lock"):
         yield
 
 
 def save(out, report):
-    _save(out / "report.json", report)
-    _save(out / "receipt.json", {"digest": digest(report)})
+    evidence_io._save(out / "report.json", report)
+    evidence_io._save(out / "receipt.json", {"digest": digest(report)})
     return report
 
 
@@ -269,9 +267,9 @@ def verify(repo, base, head, config, out, *, reuse=False, online=None, memory=No
         result = dict(status="running", inputs=source, base=b, head=h, approved=False, evidence=folder.name)
         save(out, result)
         review = product_review.review(repo, b, plan["product"], memory)
-        _save(folder / "product.json", review)
+        evidence_io._save(folder / "product.json", review)
         comparison = lead_fork.local_comparison(repo, b, h)
-        _save(folder / "comparison.json", comparison)
+        evidence_io._save(folder / "comparison.json", comparison)
         merge = comparison["merge"]
         result["requirements"] = review["requirements"]
         result["findings"] = sorted({f["kind"] for f in review["findings"]})
@@ -298,7 +296,9 @@ def watch(repo, base, head, config, out, *, cycles, interval, wait=time.sleep, *
     """Follow a trusted local branch. Never run an upstream-only revision or edited test plan."""
     require(head.startswith("refs/heads/") and 1 <= cycles <= 1440 and 30 <= interval <= 3600,
             "Specify a local branch, 1–1440 cycles, and 30–3600 seconds")
-    expected = {"config": desktop.digest(config)}
+    raw = config.read_bytes()
+    expected = {"config": sha256(raw).hexdigest(),
+                "implementation": implementation(json.loads(raw, object_pairs_hook=qa.unique_fields))}
     previous = revision(repo, head)
     for tick in range(cycles):
         if tick:

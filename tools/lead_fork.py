@@ -1,7 +1,6 @@
 """Inspect a contribution to a GitHub upstream. Only the private evidence directory is updated."""
 import argparse
 from datetime import UTC, datetime
-import fcntl
 from hashlib import sha256
 import json
 import os
@@ -16,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lead_ci
 from benny_intake import coordinates
 from lead_ci import _graphql, SHA
-from lead_feedback import require
-from lead_pr import _bind, _save
+from source_policy import require
+from evidence_io import locked, _bind, _save
 
 
 def query(body, **variables):
@@ -356,8 +355,7 @@ def run(args):
         require(not out.is_relative_to(args.repo), "证据目录应在检出目录外")
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not out.stat().st_mode & 0o077, "证据目录须仅本人可读写")
-    with os.fdopen(os.open(out / "fork.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with locked(out / "fork.lock"):
         scope = dict(repository=args.repository, fork=args.fork, query=args.query, branch=args.branch)
         binding, latest = out / "target.json", out / "latest.json"
         require(binding.exists() or all(p.name == "fork.lock" for p in out.iterdir()), "请使用空的证据目录")

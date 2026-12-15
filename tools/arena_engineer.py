@@ -11,8 +11,9 @@ import arena_deepseek as api
 from arena import ROLES, digest, read, validate, write
 from arena_workspace import MAX_READ, check_map, search, select, snapshot, sources
 from benny_browser import actions, media_manifest, observe
-from benny_case import comparable_suite
-from benny_project import change, digests, exercise, git, make_patch, replay_patch, run as run_script
+from benny_evidence import comparable_suite
+from benny_project import change, digests, exercise, git, make_patch, render_patch, replay_patch, run as run_script
+from project_qa import unique_fields as unique_object
 
 
 MODEL = ROLES["B"]
@@ -39,13 +40,6 @@ control and test suite. Applied changes remain in that copy if tests fail. Read 
 changes using test feedback. Fix the cause and preserve other behavior. No commands, new files or
 test edits are available. Do not reproduce the target output by hardcoding the example.
 Once all checks pass, the runner exports the patch and ends the session automatically."""
-
-
-def unique_object(pairs):
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError("Duplicate JSON fields")
-    return value
 
 
 def load_brief(path, web=False):
@@ -367,7 +361,7 @@ def replay(args):
     fixed = replay_patch(files, patch)
     if (any(fixed[path] != files[path] for path in project["support"])
             or digests(fixed) != result["patched_files"]
-            or make_patch(files, fixed, project["editable"]) != patch):
+            or render_patch(files, fixed, project["editable"]) != patch):
         return {"status": "replay_patch_mismatch", "calls": 0}
     expected = expected_observation(brief)
     before, after = (measure(tree, project, brief, folder / f"{label}.media", replay=True)

@@ -1,16 +1,19 @@
 """Check the vendored pstack and its local tools without installing anything."""
 import argparse
+from io import BytesIO
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 
 
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor/pstack"
 TREE = "dfb3ecd368c3a4cd2ec63e13f78d04cbb7d79473"
+RUNTIME_TREE = "c0ec294b099845800830d9bf8447860619f6cd00"
 CODEX = PACKAGE / "docs/harness/codex"
 
 
@@ -85,21 +88,52 @@ def check_watcher():
         raise ValueError("Unexpected watch-pr help")
 
 
+def export_plugin(repo, oid, destination):
+    """Materialize the unchanged upstream package from a full clone, without networking."""
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    raw = subprocess.check_output(["git", "--no-replace-objects", "archive", "--format=tar", oid],
+                                  cwd=repo, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                                  stderr=subprocess.PIPE, timeout=60)
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        folder = Path(tmp) / "plugin"
+        with tarfile.open(fileobj=BytesIO(raw)) as archive:
+            archive.extractall(folder, filter="data")
+        if source_tree(folder).hex() != oid:
+            raise ValueError("Export does not match the pinned Git tree")
+        folder.rename(destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-only", action="store_true", help="Skip local Node and Bun checks")
+    parser.add_argument("--export-plugin", type=Path, metavar="NEW_PATH",
+                        help="Export original pstack 0.15.51 from a full clone")
     parser.add_argument("helper", nargs="?", choices=["sessions", "worktree-audit"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
+    if opts.export_plugin:
+        if opts.helper or opts.source_only:
+            parser.error("Run --export-plugin separately")
+        dest = opts.export_plugin.resolve()
+        repo = PACKAGE.parents[1]
+        if dest.is_relative_to(repo):
+            parser.error("Choose an output path outside the checkout")
+        try:
+            export_plugin(repo, TREE, opts.export_plugin)
+        except subprocess.CalledProcessError as exc:
+            raise ValueError("Original pstack tree missing. Use a full clone with commit 5d300fb") from exc
+        print(f"PASS pstack {TREE}")
+        return
     if opts.source_only and opts.helper:
         parser.error("--source-only cannot run a helper")
     actual = source_tree(PACKAGE).hex()
-    if actual != TREE:
-        raise ValueError(f"pstack source mismatch: expected {TREE}, found {actual}")
+    if actual != RUNTIME_TREE:
+        raise ValueError(f"pstack runtime mismatch: expected {RUNTIME_TREE}, found {actual}")
     if opts.helper:
         node, _ = find_node()
         os.execv(node, [node, str(CODEX / f"{opts.helper}.mjs"), *opts.args])
-    print(f"PASS pstack {actual}")
+    print(f"PASS pstack runtime {actual}")
     if not opts.source_only:
         node, version = find_node()
         print(f"PASS readRollout {version} ({node})")

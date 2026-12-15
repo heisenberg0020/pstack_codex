@@ -120,6 +120,52 @@ def validate(plan):
             raise ValueError("Expected a SQL query and result rows")
 
 
+def digest(path):
+    with path.open("rb") as f:
+        return file_digest(f, "sha256").hexdigest()
+
+
+def tree(root, links=False):
+    """Bind files, executable bits and internal dependency links; never follow a fixture link."""
+    result = sha256()
+    for file in sorted(root.rglob("*")):
+        if file.is_symlink():
+            if not links or file.readlink().is_absolute() or not file.resolve().is_relative_to(root):
+                raise ValueError(f"External or unsupported link: {file.name}")
+            content = "link:" + str(file.readlink())
+        elif file.is_dir():
+            continue
+        else:
+            if not file.is_file():
+                raise ValueError("Only regular files supported")
+            content = digest(file)
+        key = [file.relative_to(root).as_posix(), file.lstat().st_mode & 0o111, content]
+        result.update(json.dumps(key).encode())
+    return result.hexdigest()
+
+
+def manifests(folder):
+    hashes = {}
+    for name in ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"):
+        path = folder / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Expected regular dependency manifests")
+        if path.is_file():
+            hashes[name] = digest(path)
+    return hashes
+
+
+def copy_dependencies(checkout, cwd, *, pinned=True):
+    """Paired builds must match the checkout, including after a candidate patch."""
+    if pinned and manifests(checkout) != manifests(cwd):
+        raise ValueError("Preinstalled dependencies require the same manifest and lock")
+    deps = checkout / "node_modules"
+    if not deps.is_dir() or deps.resolve() != deps:
+        raise ValueError("Expected preinstalled node_modules under the trusted checkout")
+    copied = shutil.copytree(deps, cwd / "node_modules", symlinks=True)
+    return tree(copied, links=True)
+
+
 def snapshot(repo, requested, plan, tmp, report, artifact=None):
     env = dict(PATH=os.environ["PATH"], GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
                GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
@@ -163,16 +209,7 @@ def snapshot(repo, requested, plan, tmp, report, artifact=None):
     if not cwd.is_dir():
         raise ValueError("Missing cwd in the pinned commit")
     if plan.get("node_modules"):
-        deps = repo / plan.get("cwd", ".") / "node_modules"
-        if not deps.is_dir() or deps.resolve() != deps:
-            raise ValueError("Expected preinstalled node_modules under the trusted checkout")
-        copied = cwd / "node_modules"
-        shutil.copytree(deps, copied, symlinks=True)
-        for base, dirs, files in os.walk(copied):
-            for name in dirs + files:
-                p = Path(base, name)
-                if p.is_symlink() and not p.resolve().is_relative_to(copied):
-                    raise ValueError(f"External dependency symlink: {p.relative_to(copied)}")
+        copy_dependencies(repo / plan.get("cwd", "."), cwd, pinned=False)
     return cwd
 
 

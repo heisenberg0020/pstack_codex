@@ -1,8 +1,6 @@
 """Supervise a trusted append-only engineering plan on an always-on POSIX host."""
 import argparse
-from contextlib import contextmanager
 from datetime import datetime
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,15 +10,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineering_lead as lead
-from lead_pr import _bind, _log, _save
-
-
-@contextmanager
-def locked(path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+from evidence_io import _bind, _log, _save, locked
 
 
 def enqueue(plan, source):
@@ -79,6 +69,7 @@ def parse(argv=None):
 def configure(args):
     lead.require(args.until.tzinfo is not None and 1 <= args.max_tasks <= 10000
                  and 1 <= args.max_polls <= 10000 and (args.polls is None or 1 <= args.polls <= 10000)
+                 and args.workers in range(1, 5) and args.reworks in range(3) and args.replacements in range(3)
                  and 30 <= args.interval <= 3600 and (args.codex or not (args.reworks or args.replacements)),
                  "Expected bounded polls, tasks, model authority and a timezone-aware deadline")
     lead.require(not args.plan.is_symlink() and not args.out.is_symlink(), "Expected private paths")
@@ -103,7 +94,7 @@ def configure(args):
 
 def read_tasks(args, prior):
     lead.require(not args.plan.is_symlink(), "Changed plan path")
-    tasks = {} if lead.case.read(args.plan) == {"tasks": []} else lead.assignments(args.plan)
+    tasks = lead.assignments(args.plan, allow_empty=True)
     lead.require(all(tasks.get(k) == v for k, v in prior.items()), "Tasks may only be appended")
     for task in tasks.values():
         lead.require("repo" not in task or task["repo"] == str(args.repo), "Unexpected checkout")
@@ -129,21 +120,14 @@ def stopped(args, state):
 
 def dispatch(args, tasks, state):
     queue = args.out / "queue"
-    snapshot = args.out / "snapshot.json"
-    items = [{k: v for k, v in t.items() if not k.endswith("_sha256")} for t in tasks.values()]
-    _save(snapshot, {"tasks": items})
-    job = lead.parse(["--plan", str(snapshot), "--out", str(queue), "--follow-plan",
-                      "--workers", str(args.workers), "--reworks", str(args.reworks),
-                      "--replacements", str(args.replacements)] + (["--codex"] if args.codex else []))
-    job.memory = args.memory
+    job = argparse.Namespace(out=queue, workers=args.workers, memory=args.memory, codex=args.codex,
+                             reworks=args.reworks, replacements=args.replacements, push_task=(), publish=None)
 
-    def permit(task):
-        # Called synchronously by the dispatcher before every worker submission.
+    def permit(task, previous):
+        # The queue receipt survives a deferred dependency. The display board does not.
         name = task["id"]
-        lead.require(tasks.get(name) == task, "Plan snapshot changed before dispatch")
         if stopped(args, state):
             return False
-        previous = state["board"].get(name, "")
         if previous.startswith("awaiting_"):
             answer = previous.removeprefix("awaiting_") + ".json"
             if not any((queue / name).rglob(answer)):
@@ -154,12 +138,13 @@ def dispatch(args, tasks, state):
         _log(args.out / "events.jsonl", "reserved", task=name, number=state["dispatches"])
         return True
 
-    job.permit = permit
-    result = lead.run(job)
+    with lead.queue(tasks, job) as receipts:
+        if (queue / "STOP").exists():
+            return "paused"
+        lead.require(all(lead.bind_inputs(t, args.plan.parent) == t for t in tasks.values()),
+                     "Plan inputs changed before dispatch")
+        state["board"] = lead.shift(tasks, job, receipts, append=True, permit=permit)
     state["active"] = []
-    if result["status"] == "paused":
-        return "paused"
-    state["board"] = result["tasks"]
     state["tasks"] = tasks
     return None
 

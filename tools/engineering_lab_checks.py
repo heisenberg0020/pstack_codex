@@ -2,14 +2,14 @@
 from hashlib import sha256
 from pathlib import Path
 import re
-import socket
 from tempfile import TemporaryDirectory
 
 from arena import write
 from benny_browser import media_manifest
-from benny_case import comparable_suite
+from benny_evidence import comparable_suite
 from benny_project import digests
 from engineering_lab_env import NODE, check_disclosure, invoke, require
+from lab_server import ServerNotReady, browse, discover
 import project_qa as qa
 
 
@@ -69,38 +69,20 @@ def _terminal(item, files, libs, project, out):
 
 
 def _browser(item, files, libs, spec, out):
-    import lab_bootstrap as bootstrap
-
     entry = item["entry"]
-    app = bootstrap.discover({entry: files[entry]})
-    with TemporaryDirectory(prefix="lab-check-") as folder:
-        tmp = Path(folder).resolve()
-        src, scratch, loaded = bootstrap.prepare(tmp, files, app, spec.get("packages", []))
-        require(loaded == digests(libs), "Changed browser dependencies")
-        with socket.socket() as sock:
-            sock.bind((qa.HOST, 0))
-            port = sock.getsockname()[1]
-        argv = bootstrap.launcher(app, src, scratch, port)
-        env = dict(PORT=str(port), HOST=qa.HOST, HOME=str(scratch), TMPDIR=str(scratch), LC_ALL="C")
-        log = out / "server.log"
-        if app["driver"] == "node":
-            argv[argv.index("-p")+1] += '(allow file-read-metadata (literal (param "LOG")))\n'
-            argv[1:1] = ["-D", f"LOG={log}"]
-        with qa.process(argv, src, env, log) as child:
-            result = {}
-            try:
-                qa.wait_ready(child, port, "/", 10, log)
-            except qa.Failed:
-                return dict(exit=1, reason="server_not_ready")
-            try:
-                qa.run_browser(f"http://{qa.HOST}:{port}", dict(path="/", steps=item["steps"]),
-                               tmp, out, result, 60)
-            except qa.Failed:
-                reason = ("blocked_request" if result["blocked"] else "page_error" if result["page_errors"]
-                          else "step_failed")
-                return dict(exit=1, reason=reason, step=len(result["steps"]))
-            require(child.poll() is None, "Server exited while browsing")
-            return dict(exit=0, steps=len(result["steps"]))
+    app = discover({entry: files[entry]})
+    receipt = {}
+    try:
+        result = browse(app, files, spec.get("packages", []), out, dict(path="/", steps=item["steps"]),
+                        receipt, expected_packages=digests(libs))
+    except ServerNotReady:
+        return dict(exit=1, reason="server_not_ready")
+    except qa.Failed:
+        result = receipt["browser"]
+        reason = ("blocked_request" if result["blocked"] else "page_error" if result["page_errors"]
+                  else "step_failed")
+        return dict(exit=1, reason=reason, step=len(result["steps"]))
+    return dict(exit=0, steps=len(result["steps"]))
 
 
 def _evidence(folder, kind, summary):

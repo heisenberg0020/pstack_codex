@@ -1,6 +1,5 @@
 """Trace a proposed change through a committed product and recall local decisions."""
 import argparse
-from bisect import bisect_left
 from collections import defaultdict
 from io import BytesIO
 import json
@@ -11,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineering_lab_env import check_disclosure, PRIVATE, require, tested_path
+from source_policy import check_disclosure, PRIVATE, require, tested_path
 from engineering_memory import database, scope
 from project_qa import fields, number, unique_fields
 
@@ -25,7 +24,8 @@ HANDLER = re.compile(r"\b(?:open|show|launch|load|save|play|pause|resume|edit|re
                      r"toggle|export|import|restore|update|render|navigate|visit|persist|handle)"
                      r"[A-Z_][a-zA-Z_0-9]{1,60}(?=\s*[(,;)\]}])|\b(?:local|session)Storage\.[gs]etItem\b")
 STATE = re.compile(r"(?:load|save|reset|write|restore|persist|update|localStorage|sessionStorage)")
-DECLARED = re.compile(r"\b(?:function|def|fn|const|let|func|fun)\s+([a-zA-Z_]\w*)")
+DECLARED = re.compile(r"\b(?:function|def|fn|func|fun)\s+([a-zA-Z_]\w*)\s*\("
+                      r"|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?(?:\([^()\n]*\)|\w+)\s*=>")
 
 
 def text(value):
@@ -130,67 +130,127 @@ def snapshot(repo, base):
         yield name, raw
 
 
-def discover(repo: Path, base: str, query: str) -> dict:
-    """Start with a visible label. Follow an adjacent handler one hop into its module."""
-    check_disclosure(text(query))
-    locations, handlers, definitions, anchors = [], defaultdict(dict), defaultdict(list), set()
-    for path, source in snapshot(repo.resolve(strict=True), base):
-        doc = Path(path).suffix in DOCS
-        for line, value in enumerate(source.splitlines(), 1):
-            match = query.casefold() in value.casefold()
-            if match:
-                locations.append(dict(path=path, line=line, document=doc))
-            if doc:
+def scopes(path, source):
+    """Separate handler bodies from module code. Retain original line numbers."""
+    module = source.splitlines()
+    functions = []
+    for i, line in enumerate(module):
+        declarations = list(DECLARED.finditer(line))
+        if not declarations:
+            continue
+        # Handle adjacent single-line declarations without rescanning every prefix.
+        if len(declarations) > 1:
+            starts = [m.start() for m in declarations] + [len(line)]
+            parts = [line[a:b] for a, b in zip(starts, starts[1:])]
+            if all(part.count("{") == part.count("}") for part in parts):
+                functions.extend((m[1] or m[2], i+1, part) for m, part in zip(declarations, parts))
+                module[i] = line[:starts[0]]
                 continue
-            for symbol in HANDLER.findall(value):
-                handlers[path].setdefault(symbol, line)
-                if match:
-                    anchors.add(symbol)
-            for symbol in DECLARED.findall(value):
-                definitions[symbol].append((path, line))
-    centers = defaultdict(list)
-    for item in locations:
-        if not item["document"]:
-            centers[item["path"]].append(item["line"])
-    for key in anchors:
-        for path, line in definitions[key]:
-            centers[path].append(line)
+        match = declarations[0]
+        name = match[1] or match[2]
+        last = i
+        if path.endswith(".py"):
+            indent = len(line) - len(line.lstrip())
+            while last+1 < len(module):
+                nxt = module[last+1]
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+                last += 1
+        else:
+            # Parameter types can themselves contain braces in a TypeScript signature.
+            params = line.count("(") - line.count(")")
+            while params > 0 and last+1 < len(module):
+                last += 1
+                params += module[last].count("(") - module[last].count(")")
+            depth = module[last].count("{") - module[last].count("}")
+            while depth > 0 and last+1 < len(module):
+                last += 1
+                depth += module[last].count("{") - module[last].count("}")
+        functions.append((name, i+1, "\n".join(module[i:last+1])))
+        module[i:last+1] = [""] * (last-i+1)
+    yield "", 1, "\n".join(module)
+    yield from functions
 
-    def distance(numbers, line):
-        ix = bisect_left(numbers, line)
-        return min(abs(line - n) for n in numbers[max(0, ix - 1):ix + 1])
 
-    # Prefer modules with both operations and state, then names matching the module.
-    candidates = {}
-    for path, numbers in centers.items():
-        numbers.sort()
-        nearby = sorted((distance(numbers, n), name, n) for name, n in handlers[path].items())
-        if nearby:
-            action = next((d for d, name, _ in nearby if not STATE.match(name)), 121)
-            state = next((d for d, name, _ in nearby if STATE.match(name)), 121)
-            stem = re.sub(r"[-_.]", "", Path(path).stem.lower())
-            named = any(gap <= 120 and stem in name.lower() for gap, name, _ in nearby)
-            candidates[path] = ((not named, action + state), nearby)
-    locations.sort(key=lambda hit: (hit["document"], candidates.get(hit["path"], ((True, 1e6),))[0]))
+def trace(files, entry, action):
+    """Follow the binding at the entry, without pooling unrelated handler bodies."""
+    definitions = defaultdict(list)
+    anchors, pages = [], {}
+    for path, source in files.items():
+        if Path(path).suffix in DOCS:
+            continue
+        for name, line, body in scopes(path, source):
+            block = (path, line, body)
+            if name:
+                definitions[name].append(block)
+            elif path.endswith(".html"):
+                pages[path] = body
+            if entry.search(body):
+                anchors.append((name, block))
+    for owner, block in anchors:
+        path, line, body = block
+        if owner:
+            if len(definitions[owner]) != 1:
+                continue
+            if action.fullmatch(owner) or any(m[0] not in definitions for m in action.finditer(body)):
+                yield block
+            # HTML state also lives in the document that bound the event handler.
+            if path in pages and action.fullmatch(owner) and re.search(
+                    rf"""on\w+\s*=\s*["'][^"']*\b{re.escape(owner)}\s*\(""", pages[path], re.I):
+                yield path, 1, pages[path]
+        # A module can contain many unrelated menu rows. Only follow the matching row.
+        rows = body.splitlines()
+        for pos, row in enumerate(rows, line):
+            if not entry.search(row):
+                continue
+            for hit in action.finditer(row):
+                targets = definitions.get(hit[0], [])
+                if len(targets) == 1:
+                    yield targets[0]
+                elif not targets and not owner:
+                    yield path, pos, row
+        if not owner and path.endswith(".py"):
+            # CLI modules can expose a screen label beside its single entry function.
+            if action.search(body):
+                yield block
+            for symbol, targets in definitions.items():
+                if len(targets) == 1 and targets[0][0] == path and action.fullmatch(symbol):
+                    start = targets[0][1] - 1
+                    if entry.search("\n".join(rows[max(0, start-4):start])):
+                        yield targets[0]
+
+
+def nearby(path, start, body):
+    hits = {}
+    for m in HANDLER.finditer(body):
+        if m[0] not in hits:
+            hits[m[0]] = dict(name=m[0], path=path, line=start+body.count("\n", 0, m.start()))
+        if len(hits) >= 20:
+            break
+    return list(hits.values())
+
+
+def discover(repo: Path, base: str, query: str) -> dict:
+    check_disclosure(text(query))
+    files = dict(snapshot(repo.resolve(strict=True), base))
+    entry = re.compile(re.escape(query), re.I)
+    locations = [dict(path=p, line=i, document=Path(p).suffix in DOCS)
+                 for p, src in files.items() for i, line in enumerate(src.splitlines(), 1) if entry.search(line)]
+    blocks = dict.fromkeys(trace(files, entry, HANDLER))
+    traced = {path for path, _, _ in blocks}
+    locations.sort(key=lambda hit: (hit["document"], hit["path"] not in traced))
     output = dict(status="advisory", base=base, query=query, locations=locations, actions=[], state=[])
     lines = [f"{query} · 静态线索，仅供定位，需核对实际行为。"]
     if not locations:
         lines.append("未定位到入口，可换同义词、菜单原文或语言重试。")
     lines.extend(f"{hit['path']}:{hit['line']}" for hit in locations[:8])
-    for path in sorted(candidates, key=lambda p: candidates[p][0]):
-        for gap, name, line in candidates[path][1]:
-            if gap <= 120:
-                group = "state" if STATE.match(name) else "actions"
-                output[group].append(dict(name=name, path=path, line=line))
+    for block in blocks:
+        for hit in nearby(*block):
+            group = "state" if STATE.match(hit["name"]) else "actions"
+            output[group].append(hit)
     for group, label in (("actions", "可能的操作"), ("state", "可能的读写")):
-        shown = defaultdict(int)
-        for item in output[group]:
-            if shown[item["path"]] >= 6:
-                continue
+        for item in output[group][:12]:
             lines.append(f"{label} · {item['name']} · {item['path']}:{item['line']}")
-            shown[item["path"]] += 1
-            if sum(shown.values()) == 12:
-                break
     return dict(output, report="\n".join(lines))
 
 
@@ -213,35 +273,27 @@ def signals(goal):
 
 
 def inventory(repo, base, goals):
-    patterns = {text(goal["id"]): list(signals(goal)) for goal in goals}
-    require(len(patterns) == len(goals), "Duplicate goal ID")
-    evidence, neighbors = [], {}
-    for path, source in snapshot(repo, base):
-        doc = Path(path).suffix in DOCS
-        lower = source.lower()
-        for goal, terms in patterns.items():
+    files = dict(snapshot(repo, base))
+    evidence, related = [], {}
+    for goal in goals:
+        key = text(goal["id"])
+        require(key not in related, "Duplicate goal ID")
+        terms = list(signals(goal))
+        patterns = {facet: re.compile("|".join(p.pattern for f, _, p in terms if f == facet), re.I)
+                    for facet in FACETS}
+        relevant = {p: src for p, src in files.items()
+                    if patterns["entry"].search(src) or patterns["action"].search(src)}
+        for path, source in files.items():
+            lower = source.lower()
             for facet, term, pattern in terms:
                 if term.lower() in lower and (hit := pattern.search(source)):
-                    evidence.append(dict(goal=goal, facet=facet, term=hit[0], path=path,
-                                         line=source.count("\n", 0, hit.start()) + 1, document=doc))
-                    if not doc and path not in neighbors:
-                        calls = {}
-                        for m in HANDLER.finditer(source):
-                            if m[0] not in calls:
-                                calls[m[0]] = dict(name=m[0], path=path, line=source.count("\n", 0, m.start()) + 1)
-                            if len(calls) == 20:
-                                break
-                        neighbors[path] = list(calls.values())
-    return evidence, neighbors
-
-
-def matching_paths(evidence, goal):
-    by_path = defaultdict(lambda: defaultdict(set))
-    for item in evidence:
-        if item["goal"] == goal and not item["document"]:
-            by_path[item["path"]][item["facet"]].add(item["term"].lower())
-    actions = {sym for hits in by_path.values() if hits["entry"] for sym in hits["action"]}
-    return sorted(path for path, hits in by_path.items() if hits["state"] and hits["action"] & actions)
+                    evidence.append(dict(goal=key, facet=facet, term=hit[0], path=path,
+                                         line=source.count("\n", 0, hit.start())+1, document=Path(path).suffix in DOCS))
+        related[key] = {}
+        for path, start, body in trace(relevant, patterns["entry"], patterns["action"]):
+            if patterns["state"].search(body):
+                related[key].setdefault(path, []).extend(nearby(path, start, body))
+    return evidence, related
 
 
 def content_checks(spec, flag):
@@ -281,6 +333,17 @@ def content_checks(spec, flag):
             flag("repetition", motif, "多幅画面共用构图，请比较样图或缩小批次。" + "、".join(names[:4]))
 
 
+def applicable_notes(repo, memory, goals):
+    confirmed, drafts = notes(repo, memory)
+    selected = {goal["id"] for goal in goals}
+    return [item for item in confirmed if "applies_to" not in item
+            or selected.intersection(item["applies_to"])], drafts
+
+
+def decisions(lessons):
+    return [item for item in lessons if item["kind"] in ("maintainer", "user")]
+
+
 def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dict:
     fields(spec, "goals", "scope content batch")
     goals = spec["goals"]
@@ -289,9 +352,7 @@ def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dic
     check_disclosure(spec)
     repo = repo.resolve(strict=True)
     evidence, neighbors = inventory(repo, base, goals)
-    lessons, drafts = notes(repo, memory)
-    selected = {g["id"] for g in goals}
-    lessons = [d for d in lessons if "applies_to" not in d or selected.intersection(d["applies_to"])]
+    lessons, drafts = applicable_notes(repo, memory, goals)
     requirements, findings, related = [], [], []
     lines = [f"基线 {base[:12]}，静态线索仍需实机核对。"]
 
@@ -303,7 +364,7 @@ def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dic
         key = goal["id"]
         preserve = goal.get("preserve", [])
         requirements.extend([key, *preserve])
-        paths = matching_paths(evidence, key)
+        paths = neighbors[key]
         if paths and goal.get("mode", "new") == "new":
             flag("overlap", key, "原入口、操作与状态已有联系。优先复用原入口和状态，核对是否需要新增页面。")
         if goal.get("mode") == "extend" and (not paths or not set(preserve) - {key}):
@@ -314,14 +375,15 @@ def review(repo: Path, base: str, spec: dict, memory: Path | None = None) -> dic
         for hit in sorted(hits, key=lambda e: e["path"] not in paths)[:8]:
             lines.append(f"{key} · {hit['term']} · {hit['path']}:{hit['line']}")
         for path in paths:
-            for hit in neighbors[path]:
+            for hit in paths[path]:
                 if hit not in related:
                     related.append(hit)
                     if hit["name"] not in {e["term"] for e in hits}:
                         lines.append(f"一并核对 · {hit['name']} · {path}:{hit['line']}")
-    for decision in lessons:
+    for decision in decisions(lessons):
         requirements.extend(decision.get("requirements", []))
-        lines.append(f"{decision['key']} · {decision['source']} · {decision['summary']}")
+    for item in lessons:
+        lines.append(f"{item['key']} · {item['source']} · {item['summary']}")
     content_checks(spec, flag)
     required = sorted(set(requirements))
     lines.append("待验收 " + "、".join(required))

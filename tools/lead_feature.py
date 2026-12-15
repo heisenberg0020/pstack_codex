@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benny_case as case
 import benny_project as project
-from benny_reason import SCHEMAS, SHARED, TEXT, choice, record, validate
+from benny_reason import SCHEMAS, SHARED, TEXT, choice, decode_answer, record, validate
 import benny_watch
 
 SPEC = record(task=TEXT, examples={"type": "array", "items": record(stdin=TEXT, expected_stdout=TEXT)})
@@ -24,8 +24,7 @@ Never change tests, introduce dependencies, access secrets, call subprocesses or
 Preserve unrelated behavior. Do not hardcode examples. Decline if ambiguous or out of scope.""",
     "review": """Independently judge the feature against data.spec.task, the original code, diff,
 before and after results. Reject hardcoding, unrelated changes, weakened tests, injection, unsafe
-I/O, dependencies, unmet requirements or unsupported assumptions. State evidence and residual risk.
-Do not propose edits. You are the reviewer, not the implementer.""",
+I/O, dependencies, unmet requirements or unsupported assumptions. State evidence and residual risk.""",
 }
 
 
@@ -69,7 +68,7 @@ def answer(args, stage, data):
     request = folder / f"{stage}.request.json"
     response = folder / f"{stage}.json"
     schema = PROPOSE if stage == "proposal" else SCHEMAS["review"]
-    instructions = SHARED.replace("bug investigation", "feature task") + "\n" + INSTRUCTIONS[stage]
+    instructions = SHARED + "\n" + INSTRUCTIONS[stage]
     if not request.exists() and response.exists():
         raise ValueError("Response supplied before its request")
     freeze(request, dict(instructions=instructions, schema=schema, data=data), args.replay)
@@ -80,9 +79,7 @@ def answer(args, stage, data):
             raise case.AwaitingAnswer(stage)
         (folder / f"{stage}.started").touch(exist_ok=False)
         benny_watch.worker(request, response)
-    result = json.loads(bounded(response))
-    validate(result, schema)
-    return result
+    return decode_answer(bounded(response), schema)
 
 
 def exercise(job, files):

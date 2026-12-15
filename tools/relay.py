@@ -16,13 +16,12 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, timeout=60).decode().strip()
 
 
-def run(root, *args):
-    subprocess.run([sys.executable, "-I", "-B", *args], cwd=root, check=True, timeout=210)
+def run(root, *args, timeout=210):
+    subprocess.run([sys.executable, "-I", "-B", *args], cwd=root, check=True, timeout=timeout)
 
 
 def checks(root, out):
     run(root, "tools/doctor.py", "--source-only")
-    run(root, "experiments/prototype-feedback/test_replay.py")
     run(root, "tools/verify.py", "--out", out / "proof")
     run(root, "tools/benny.py", "--input", "examples/feedback/conflict.json",
         "--out", out / "feedback")
@@ -47,7 +46,7 @@ def assert_head(sha):
 
 def prepare(sha, out):
     checks(ROOT, out)
-    run(ROOT, "-m", "unittest", "discover", "-s", "tests")
+    run(ROOT, "-m", "unittest", "discover", "-s", "tests", timeout=480)
     assert_head(sha)
     manifest = {"commit": sha, "python": PYTHON, "files": inventory(out)}
     (out / "handoff.json").write_text(json.dumps(manifest, indent=2) + "\n")

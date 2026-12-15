@@ -60,6 +60,16 @@ def evidence(root):
     return manifest
 
 
+def patch_changes(files, patch, editable):
+    if len(patch.encode()) > 16000:
+        raise ValueError("Oversized patch")
+    updated = engine.replay_patch(files, patch)
+    changed = {name: updated[name] for name in files if files[name] != updated[name]}
+    if not changed or not changed.keys() <= editable:
+        raise ValueError("Patch outside editable scope")
+    return changed
+
+
 def evaluate(project, files, tests, answers, out, commit, plan_sha, *, malformed=None):
     """Replay labeled patches from a single trusted snapshot, including all holdouts."""
     if not answers or not all(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", key) for key in answers):
@@ -68,11 +78,13 @@ def evaluate(project, files, tests, answers, out, commit, plan_sha, *, malformed
     patches = {seat: digest(patch) for seat, patch in answers.items()}
     summary = dict(commit=commit, plan_sha256=plan_sha, patches=patches,
                    **engine.fingerprints(project, tests[0], files), checks={})
+    editable = set(project["editable"])
+    changes = {}
     for index, task in enumerate(tests):
         folder = out / str(index)
         folder.mkdir()
         write(folder / "brief.json", task)
-        before = engine.measure(files, project, task, folder / "original.media")
+        before = engine.measure(files.copy(), project, task, folder / "original.media")
         write(folder / "before.json", before)
         expectation = engine.expected_observation(task)
         failure = engine.baseline_failure(before, expectation)
@@ -81,13 +93,10 @@ def evaluate(project, files, tests, answers, out, commit, plan_sha, *, malformed
             raise ValueError("Unverified baseline")
         for seat, patch in answers.items():
             try:
-                if len(patch.encode()) > 16000:
-                    raise ValueError("Oversized patch")
-                updated = engine.replay_patch(files, patch)
-                changed = {name for name in files if files[name] != updated[name]}
-                if not changed or changed - set(project["editable"]):
-                    raise ValueError("Patch outside editable scope")
-                after = engine.measure(updated, project, task, folder / (seat + ".media"))
+                # Reuse only checked source strings. Each measurement gets its own tree.
+                if patch not in changes:
+                    changes[patch] = patch_changes(files, patch, editable)
+                after = engine.measure(files | changes[patch], project, task, folder / (seat + ".media"))
                 write(folder / (seat + ".json"), after)
                 checks = engine.verification_checks(before, after, expectation)
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):

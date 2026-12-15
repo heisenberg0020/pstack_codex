@@ -1,6 +1,6 @@
 """Build two pinned application copies, open either, or exercise both in Electron."""
 import argparse
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -14,8 +14,10 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import project_qa as qa
+from project_qa import digest, tree
 from benny_browser import media_manifest
-from lead_pr import _save
+from evidence_io import _save
+from source_policy import require
 
 SIDES = ("original", "candidate")
 DRIVER = HERE / "desktop_qa.cjs"
@@ -24,14 +26,12 @@ CHECK_STATES = {(False, True): "fixed", (True, True): "preserved",
                 (True, False): "regressed", (False, False): "unresolved"}
 
 
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
-
-
-def digest(path):
-    with path.open("rb") as f:
-        return file_digest(f, "sha256").hexdigest()
+def verdict(original, candidate, *, candidate_only=False):
+    if type(candidate) is not bool:
+        return "unverified"
+    if candidate_only:
+        return "candidate_passed" if candidate else "candidate_failed"
+    return CHECK_STATES[original, candidate] if type(original) is bool else "unverified"
 
 
 def load_manifest(root):
@@ -42,24 +42,6 @@ def load_manifest(root):
     if "patch_sha256" in manifest:
         require(digest(root / "change.patch") == manifest["patch_sha256"], "Patch changed")
     return manifest
-
-
-def tree(root, links=False):
-    """Bind files, executable bits and internal dependency links; never follow a fixture link."""
-    result = sha256()
-    for file in sorted(root.rglob("*")):
-        if file.is_symlink():
-            require(links and not file.readlink().is_absolute() and file.resolve().is_relative_to(root),
-                    f"External or unsupported link: {file.name}")
-            content = "link:" + str(file.readlink())
-        elif file.is_dir():
-            continue
-        else:
-            require(file.is_file(), "Only regular files supported")
-            content = digest(file)
-        key = [file.relative_to(root).as_posix(), file.lstat().st_mode & 0o111, content]
-        result.update(json.dumps(key).encode())
-    return result.hexdigest()
 
 
 def valid_id(name):
@@ -194,14 +176,7 @@ def prepare(args):
                            cwd=cwd, check=True, timeout=30)
             tree(cwd)
         if plan.get("node_modules"):
-            for lock in ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"):
-                if (cwd / lock).exists() or (repo / lock).exists():
-                    require((cwd / lock).is_file() and digest(cwd / lock) == digest(repo / lock),
-                            "Preinstalled dependencies require the same manifest and lock")
-            deps = repo / "node_modules"
-            require(deps.resolve() == deps and deps.is_dir(), "Missing local node_modules")
-            copied = shutil.copytree(deps, cwd / "node_modules", symlinks=True)
-            record["dependencies"] = tree(copied, links=True)
+            record["dependencies"] = qa.copy_dependencies(repo, cwd)
             require(record["dependencies"] == manifest["sides"]["original"]["dependencies"],
                     "Dependencies changed between builds")
         if fixture:
@@ -303,8 +278,7 @@ def check_pair(trial, manifest, out):
             continue
         key = step["check"]
         values = tuple(results[s].get("checks", {}).get(key) for s in SIDES)
-        complete = "blocked" not in states and all(type(v) is bool for v in values)
-        checks[key] = CHECK_STATES[values] if complete else "unverified"
+        checks[key] = "unverified" if "blocked" in states else verdict(*values)
     if "unverified" in checks.values() and status == "passed":
         status = "blocked"
     report = dict(status=status, sides=results, checks=checks,

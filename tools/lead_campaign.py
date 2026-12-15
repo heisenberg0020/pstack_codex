@@ -1,6 +1,5 @@
 """Bounded, restartable CI and review repairs on a single authorized PR branch."""
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,18 +13,15 @@ import benny_case as case
 import lead_ci
 import lead_feedback
 import lead_fix as fix
-from lead_pr import _bind, _log, _repair, _save
+from evidence_io import _bind, _log, _save, locked
+from lead_pr import _repair, freeze_report, private_output
+from source_policy import require
 
 GREEN = {"passed", "draft_green"}
 
 
 class Paused(RuntimeError):
     """The operator stopped a campaign before its next external action."""
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def options(argv=None):
@@ -121,14 +117,8 @@ def review(target, snapshot):
 
 def green_check(target):
     """A different passing check cannot stand in for the configured one."""
-    path = f"repos/{target['repository']}/commits/{target['head']}/check-runs?per_page=100"
-    data = fix.github("GET", path)
-    require(data["total_count"] == len(data["check_runs"]), "Incomplete check results")
-    matches = [c for c in data["check_runs"] if c["name"] == target["check"]
-               and c["head_sha"] == target["head"] and c["app"]["slug"] == "github-actions"]
-    require(len(matches) <= 1, "Ambiguous GitHub Actions check")
-    return (len(matches) == 1 and matches[0]["status"] == "completed"
-            and matches[0]["conclusion"] == "success")
+    check = fix.named_check(target)
+    return check is not None and check["status"] == "completed" and check["conclusion"] == "success"
 
 
 def next_round(out, binding):
@@ -198,6 +188,9 @@ def tick(args, binding):
     request = review(target, state)
     if request and request.get("status") == "review_required":
         return dict(**request, **info)
+    if (current := lead_ci.repair_state(state, head)) != status:
+        reason = "head_changed" if current == "blocked" else "checks_still_running"
+        return dict(status=current, reason=reason, **info)
     if status in GREEN or local_only:
         if not green_check(target):
             return dict(status="pending", reason="named_check_missing_or_unsuccessful", **info)
@@ -205,8 +198,6 @@ def tick(args, binding):
             return dict(status=status, **info)
         if any(r["state"] == "CHANGES_REQUESTED" for r in request.get("reviews", [])):
             local_only = True
-    if status == "failed" and state.get("pending_checks"):
-        return dict(status="pending", reason="checks_still_running", **info)
     if status == "failed" and request:
         return dict(status="review_required", reason="conflicting_ci_and_review", **info)
     if status == "failed" and args.ci_diagnostics and state.get("failed_checks") != 1:
@@ -219,15 +210,11 @@ def tick(args, binding):
 
     selected = request or fix.annotation(target, binding["project"]["editable"])
     folder.mkdir(mode=0o700, exist_ok=True)
+    _bind(folder / "review-target.json", fix.review_target(pr))
     _bind(folder / "selection.json", dict(head=head, **selected))
     if not request:
         _bind(folder / "annotation.json", selected)
-    report = folder / "failure.txt"
-    if not report.exists():
-        with report.open("x", encoding="utf-8") as f:
-            f.write(selected["report"])
-    require(not report.is_symlink() and report.read_text(encoding="utf-8") == selected["report"],
-            "Frozen report changed")
+    report = freeze_report(folder, selected["report"])
     sub = argparse.Namespace(**vars(args))
     # A review may require a revised proposal, never another vote on the same patch.
     sub.revise_review = bool(request)
@@ -241,7 +228,7 @@ def tick(args, binding):
 
     def observe(phase):
         observation = inspect(target)
-        require(observation["state"] == status and not observation.get("pending_checks")
+        require(lead_ci.repair_state(observation, head) == status
                 and (status != "review_required" or observation.get("checks_passed"))
                 and case.read(args.map) == binding["project"], "PR or application map changed")
         if request or args.review_feedback:
@@ -259,8 +246,7 @@ def tick(args, binding):
         return dict(status=result, local=local, **info)
 
     def campaign_gate(snapshot, live):
-        eligible = (snapshot["state"] == status and snapshot["head"] == head
-                    and not snapshot.get("pending_checks") and live["base"]["ref"] == pr["base"]["ref"]
+        eligible = (snapshot["state"] == status and live["base"]["ref"] == pr["base"]["ref"]
                     and live["draft"] == pr["draft"] and case.read(args.map) == binding["project"]
                     and (request or not args.ci_diagnostics or snapshot.get("failed_checks") == 1)
                     and review(target, snapshot) == request and (not request or green_check(target)))
@@ -281,10 +267,8 @@ def tick(args, binding):
 
 def run(args):
     binding = config(args)
-    args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(args.out / "campaign.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    private_output(args.out)
+    with locked(args.out / "campaign.lock"):
         if not (args.out / "binding.json").exists():
             require(all(p.name in {"campaign.lock", "STOP"} for p in args.out.iterdir()),
                     "Use a new or previously bound campaign directory")
