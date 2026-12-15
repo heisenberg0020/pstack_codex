@@ -1,0 +1,19 @@
+{
+  "goals": [
+    {
+      "id": "review_conflicts",
+      "entry": ["needs_review"],
+      "action": ["DictReader"],
+      "state": ["latest"],
+      "mode": "extend",
+      "preserve": ["latest_attempt"]
+    }
+  ],
+  "scope": {"agreed": 2, "planned": 11, "unit": "插图"},
+  "content": [
+    {"id": "a", "scope": "item", "source": "catalog#intro", "source_scope": "collection", "motif": "黑胶唱片"},
+    {"id": "b", "scope": "item", "source": "interview#p3", "source_scope": "item", "motif": "黑胶唱片"},
+    {"id": "c", "scope": "item", "source": "book", "source_scope": "item", "locator": "p.26", "motif": "黑胶唱片"}
+  ],
+  "batch": {"count": 11, "sample": "cover-v2", "approved": "cover-v1"}
+}

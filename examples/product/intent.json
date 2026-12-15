@@ -1,0 +1,12 @@
+{
+  "goals": [
+    {
+      "id": "review_conflicts",
+      "entry": ["needs_review", "conflicting statuses"],
+      "action": ["DictReader"],
+      "state": ["latest"],
+      "mode": "extend",
+      "preserve": ["latest_attempt", "stable_order"]
+    }
+  ]
+}

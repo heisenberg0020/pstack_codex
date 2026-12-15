@@ -1,0 +1,8 @@
+{
+  "key": "export",
+  "kind": "maintainer",
+  "source": "user_relay",
+  "summary": "CSV 出现争议时，其他任务仍能导出。",
+  "applies_to": ["review_conflicts"],
+  "requirements": ["keep_other_jobs"]
+}

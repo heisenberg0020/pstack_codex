@@ -1,0 +1,7 @@
+{
+  "key": "contrast",
+  "kind": "preference",
+  "source": "user",
+  "summary": "优先用留白和低饱和配色，保留清晰轮廓。",
+  "reference": "样图 2 已确认，样图 3 的浅色蒙层弃用。"
+}
